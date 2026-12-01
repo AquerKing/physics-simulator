@@ -588,14 +588,18 @@ int main()
         const Vec3 pivot{0.0f, 3.0f, 0.0f};
         const PendulumPose pendulumPose = makePendulumPose(pendulum, pivot);
         const float rodRadius = 0.022f;
+        const float pivotRadius = 0.12f;
+        const float bobRadius = 0.23f;
+        const float visibleRodLength = std::max(0.05f, pendulum.length - pivotRadius - bobRadius);
+        const Vec3 rodCenter = pendulumPose.pivot + pendulumPose.direction * (pivotRadius + visibleRodLength * 0.5f);
         std::vector<DrawItem> items = {
             {&cube, translate({0.0f, -0.12f, 0.0f}) * scale({6.0f, 0.12f, 4.5f}), {0.34f, 0.37f, 0.40f}},
             {&cube, translate({0.0f, 0.16f, -0.52f}) * scale({1.65f, 0.16f, 0.95f}), {0.16f, 0.20f, 0.25f}},
             {&cube, translate({0.0f, 1.65f, -1.05f}) * scale({0.14f, 1.65f, 0.14f}), {0.19f, 0.23f, 0.28f}},
             {&cube, translate({0.0f, 3.15f, -0.52f}) * scale({0.16f, 0.16f, 0.67f}), {0.20f, 0.25f, 0.30f}},
-            {&cube, translate(pendulumPose.pivot) * rotateZ(std::atan2(pendulumPose.direction.x, -pendulumPose.direction.y)) * translate({0.0f, -pendulum.length * 0.5f, 0.0f}) * scale({rodRadius, pendulum.length * 0.5f, rodRadius}), {0.78f, 0.80f, 0.83f}},
-            {&sphere, translate(pendulumPose.bobPosition) * scale({0.23f, 0.23f, 0.23f}), {0.72f, 0.27f, 0.08f}},
-            {&sphere, translate(pendulumPose.pivot) * scale({0.12f, 0.12f, 0.12f}), {0.82f, 0.82f, 0.84f}}};
+            {&cube, translate(rodCenter) * rotateZ(std::atan2(pendulumPose.direction.x, -pendulumPose.direction.y)) * scale({rodRadius, visibleRodLength * 0.5f, rodRadius}), {0.78f, 0.80f, 0.83f}},
+            {&sphere, translate(pendulumPose.bobPosition) * scale({bobRadius, bobRadius, bobRadius}), {0.72f, 0.27f, 0.08f}},
+            {&sphere, translate(pendulumPose.pivot) * scale({pivotRadius, pivotRadius, pivotRadius}), {0.82f, 0.82f, 0.84f}}};
 
         if (enableShadows)
         {
