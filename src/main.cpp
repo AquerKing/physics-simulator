@@ -504,7 +504,7 @@ int main()
             vec3 lightDirection = normalize(-uLightDirection);
             float diffuse = max(dot(normal, lightDirection), 0.0);
             float shadow = shadowFactor();
-            vec3 ambient = uColor * 0.25;
+            vec3 ambient = uColor * 0.42;
             vec3 lit = uColor * (ambient + uLightColor * diffuse * (1.0 - shadow));
             fragColor = vec4(lit, 1.0);
         }
@@ -558,7 +558,7 @@ int main()
     const Mat4 lightSpace = orthographic(-8.0f, 8.0f, -5.0f, 7.0f, 1.0f, 25.0f) * lookAt(lightPosition, {0.0f, 1.2f, 0.0f}, {0.0f, 1.0f, 0.0f});
     bool enableShadows = true;
     bool showDemoWindow = false;
-    ImVec4 clearColor(0.055f, 0.075f, 0.10f, 1.0f);
+    ImVec4 clearColor(0.24f, 0.52f, 0.82f, 1.0f);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
