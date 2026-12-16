@@ -88,6 +88,47 @@ Mesh makeSphere(int rings, int segments)
     return mesh;
 }
 
+Mesh makeLowerHemisphere(int rings, int segments)
+{
+    std::vector<Vertex> vertices;
+    std::vector<unsigned int> indices;
+
+    for (int ring = 0; ring <= rings; ++ring)
+    {
+        const float v = static_cast<float>(ring) / static_cast<float>(rings);
+        const float phi = (0.5f + 0.5f * v) * kPi;
+        for (int segment = 0; segment <= segments; ++segment)
+        {
+            const float u = static_cast<float>(segment) / static_cast<float>(segments);
+            const float theta = u * 2.0f * kPi;
+            const Vec3 normal{std::sin(phi) * std::cos(theta), std::cos(phi), std::sin(phi) * std::sin(theta)};
+            vertices.push_back({{normal.x, normal.y, normal.z}, {normal.x, normal.y, normal.z}});
+        }
+    }
+
+    for (int ring = 0; ring < rings; ++ring)
+    {
+        for (int segment = 0; segment < segments; ++segment)
+        {
+            const unsigned int row = static_cast<unsigned int>(ring * (segments + 1) + segment);
+            const unsigned int next = row + static_cast<unsigned int>(segments + 1);
+            indices.insert(indices.end(), {row, row + 1, next, row + 1, next + 1, next});
+        }
+    }
+
+    const unsigned int capCenter = static_cast<unsigned int>(vertices.size());
+    vertices.push_back({{0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}});
+    const unsigned int equator = 0;
+    for (int segment = 0; segment < segments; ++segment)
+    {
+        indices.insert(indices.end(), {capCenter, equator + static_cast<unsigned int>(segment + 1), equator + static_cast<unsigned int>(segment)});
+    }
+
+    Mesh mesh;
+    mesh.upload(vertices, indices);
+    return mesh;
+}
+
 GLuint compileShader(GLenum type, const char* source)
 {
     const GLuint shader = glad_glCreateShader(type);

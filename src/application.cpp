@@ -145,6 +145,7 @@ int runApplication()
 
     Mesh cube = makeCube();
     Mesh sphere = makeSphere(24, 32);
+    Mesh hinge = makeLowerHemisphere(16, 32);
 
     PendulumState pendulum;
     NewtonState newton;
@@ -281,35 +282,53 @@ int runApplication()
         const Vec3 stringColor{0.82f, 0.80f, 0.71f};
         if (mode == 0)
         {
-            addStand(items, cube, 0.0f, 1.5f, 2.8f);
+            constexpr float frameTop = 2.8f;
+            constexpr float frameBeamHalfThickness = 0.055f;
+            constexpr float hingeRadius = 0.045f;
+            constexpr float bobRadius = 0.14f;
+            const Vec3 pivot{0.0f, frameTop - frameBeamHalfThickness, 0.0f};
             pendulum.angle = singleAngle * kDegrees * std::cos(std::sqrt(kGravity / pendulum.length) * simulationTime);
-            const PendulumPose pose = makePendulumPose(pendulum, {0.0f, 2.8f, 0.0f});
-            addBar(items, cube, pose.pivot, pose.bobPosition, 0.008f, stringColor);
-            items.push_back({&sphere, translate(pose.bobPosition) * scale({0.12f, 0.12f, 0.12f}), steel});
-            items.push_back({&sphere, translate(pose.pivot) * scale({0.07f, 0.07f, 0.07f}), steel});
+            const PendulumPose pose = makePendulumPose(pendulum, pivot);
+            const Vec3 direction = normalize(pose.bobPosition - pose.pivot);
+            addStand(items, cube, 0.0f, 1.5f, frameTop);
+            addBar(items, cube, pose.pivot, pose.bobPosition - direction * bobRadius, 0.012f, stringColor);
+            items.push_back({&hinge, translate(pose.pivot) * scale({hingeRadius, hingeRadius, hingeRadius}), steel});
+            items.push_back({&sphere, translate(pose.bobPosition) * scale({bobRadius, bobRadius, bobRadius}), steel});
         }
         else if (mode == 1)
         {
-            addStand(items, cube, 0.0f, 2.1f, 2.6f);
+            constexpr float frameTop = 2.6f;
+            constexpr float frameBeamHalfThickness = 0.055f;
+            constexpr float hingeRadius = 0.045f;
+            constexpr float ballRadius = 0.105f;
+            constexpr float ballSpacing = 0.215f;
+            addStand(items, cube, 0.0f, 2.1f, frameTop);
             for (int index = 0; index < 5; ++index)
             {
-                const Vec3 pivot{(index - 2) * 0.24f, 2.6f, 0.0f};
-                const Vec3 bob = pivot + Vec3{std::sin(newton.angle[index]), -std::cos(newton.angle[index]), 0.0f};
-                addBar(items, cube, pivot, bob, 0.007f, stringColor);
-                items.push_back({&sphere, translate(bob) * scale({0.12f, 0.12f, 0.12f}), steel});
+                const Vec3 pivot{(index - 2) * ballSpacing, frameTop - frameBeamHalfThickness, 0.0f};
+                const Vec3 direction{std::sin(newton.angle[index]), -std::cos(newton.angle[index]), 0.0f};
+                const Vec3 bob = pivot + direction;
+                addBar(items, cube, pivot, bob - direction * ballRadius, 0.010f, stringColor);
+                items.push_back({&hinge, translate(pivot) * scale({hingeRadius, hingeRadius, hingeRadius}), steel});
+                items.push_back({&sphere, translate(bob) * scale({ballRadius, ballRadius, ballRadius}), steel});
             }
         }
         else
         {
-            addStand(items, cube, 0.0f, 1.8f, 2.8f);
-            items.push_back({&cube, translate({0.0f, 0.22f, 0.0f}) * scale({1.25f, 0.035f, 1.25f}), {0.69f, 0.55f, 0.32f}});
             const float cosine = std::min(1.0f, kGravity / (coneSpeed * coneSpeed * coneLength));
             const float radius = coneLength * std::sqrt(1.0f - cosine * cosine);
-            const Vec3 pivot{0.0f, 2.8f, 0.0f};
+            constexpr float frameTop = 2.8f;
+            constexpr float frameBeamHalfThickness = 0.055f;
+            constexpr float hingeRadius = 0.045f;
+            constexpr float bobRadius = 0.14f;
+            const Vec3 pivot{0.0f, frameTop - frameBeamHalfThickness, 0.0f};
             const Vec3 bob{radius * std::cos(coneSpeed * simulationTime), pivot.y - coneLength * cosine, radius * std::sin(coneSpeed * simulationTime)};
-            addBar(items, cube, pivot, bob, 0.008f, stringColor);
-            items.push_back({&sphere, translate(bob) * scale({0.12f, 0.12f, 0.12f}), steel});
-            items.push_back({&sphere, translate(pivot) * scale({0.07f, 0.07f, 0.07f}), steel});
+            const Vec3 direction = normalize(bob - pivot);
+            addStand(items, cube, 0.0f, 1.8f, frameTop);
+            items.push_back({&cube, translate({0.0f, 0.22f, 0.0f}) * scale({1.25f, 0.035f, 1.25f}), {0.69f, 0.55f, 0.32f}});
+            addBar(items, cube, pivot, bob - direction * bobRadius, 0.012f, stringColor);
+            items.push_back({&hinge, translate(pivot) * scale({hingeRadius, hingeRadius, hingeRadius}), steel});
+            items.push_back({&sphere, translate(bob) * scale({bobRadius, bobRadius, bobRadius}), steel});
         }
 
         if (enableShadows)
@@ -359,6 +378,7 @@ int runApplication()
     glad_glDeleteProgram(litProgram);
     cube.destroy();
     sphere.destroy();
+    hinge.destroy();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

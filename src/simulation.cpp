@@ -14,7 +14,7 @@ void NewtonState::reset()
 void NewtonState::step(float dt)
     {
         constexpr float length = 1.0f;
-        constexpr float diameter = 0.24f;
+        constexpr float diameter = 0.215f;
         for (int index = 0; index < 5; ++index)
         {
             velocity[index] -= kGravity / length * std::sin(angle[index]) * dt;
