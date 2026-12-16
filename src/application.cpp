@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <array>
+#include <numeric>
 namespace physics_simulator {
 namespace {
 void glfwErrorCallback(int error, const char* description) { std::fprintf(stderr, "GLFW Error %d: %s\n", error, description); }
@@ -157,8 +159,22 @@ int runApplication()
     float simulationTime = 0.0f;
     float accumulator = 0.0f;
     double lastFrame = glfwGetTime();
-    bool running = true;
+    bool running = false;
     int mode = 0;
+    std::array<double, 32> pendulumCrossings{};
+    int crossingCount = 0;
+    std::vector<double> pendulumMeasurements;
+    double lastPendulumMeasurement = 0.0;
+    std::vector<float> cradleHeights;
+    std::array<Vec3, 256> coneTrail{};
+    int coneTrailCount = 0;
+    double coneRunStart = 0.0;
+    double coneLastSample = 0.0;
+    std::vector<double> conePeriods;
+    bool draggingCradle = false;
+    int selectedBalls = 1;
+    float cradlePullAngle = 0.0f;
+    float recordedLiftHeight = 0.0f;
     Camera camera;
     camera.target = {0.0f, 1.5f, 0.0f};
     glfwSetWindowUserPointer(window, &camera);
@@ -212,47 +228,144 @@ int runApplication()
         {
             simulationTime = 0.0f;
             accumulator = 0.0f;
+            running = false;
             newton.reset();
+            crossingCount = 0;
+            pendulumMeasurements.clear();
+            cradleHeights.clear();
+            conePeriods.clear();
+            coneTrailCount = 0;
         }
         ImGui::Separator();
-        bool reset = ImGui::Button(running ? "Pause" : "Resume");
-        if (reset)
-            running = !running;
-        ImGui::SameLine();
-        reset = ImGui::Button("Reset");
+        bool resetExperiment = false;
         if (mode == 0)
         {
-            reset |= ImGui::SliderFloat("Length (m)", &pendulum.length, 0.5f, 2.0f, "%.2f");
-            reset |= ImGui::SliderFloat("Release angle (deg)", &singleAngle, 2.0f, 15.0f, "%.1f");
+            resetExperiment |= ImGui::SliderFloat("Length (m)", &pendulum.length, 0.5f, 2.0f, "%.2f");
+            resetExperiment |= ImGui::SliderFloat("Release angle (deg)", &singleAngle, 2.0f, 15.0f, "%.1f");
             ImGui::SliderFloat("Bob mass (kg)", &pendulum.mass, 0.05f, 0.5f, "%.2f");
-            ImGui::Text("Period: %.2f s", 2.0f * kPi * std::sqrt(pendulum.length / kGravity));
+            const double theoreticalPeriod = 2.0 * kPi * std::sqrt(pendulum.length / kGravity);
+            ImGui::Text("Theoretical period: %.3f s", theoreticalPeriod);
+            if (ImGui::Button(running ? "Stop" : "Release"))
+            {
+                running = !running;
+                if (running) { simulationTime = 0.0f; crossingCount = 0; pendulumCrossings.fill(0.0); }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Record") && crossingCount >= 21)
+            {
+                lastPendulumMeasurement = (pendulumCrossings[crossingCount - 1] - pendulumCrossings[0]) / (crossingCount - 1);
+                pendulumMeasurements.push_back(lastPendulumMeasurement);
+            }
+            ImGui::Text("Lowest-point passes: %d / 21", crossingCount);
+            if (lastPendulumMeasurement > 0.0)
+                ImGui::Text("Recorded T: %.3f s (%d trials)", lastPendulumMeasurement, static_cast<int>(pendulumMeasurements.size()));
+            if (crossingCount >= 21)
+            {
+                const double measured = (pendulumCrossings[20] - pendulumCrossings[0]) / 10.0;
+                const double gravityMeasured = 4.0 * kPi * kPi * pendulum.length / (measured * measured);
+                ImGui::Text("Measured period (10 cycles): %.3f s", measured);
+                lastPendulumMeasurement = measured;
+                ImGui::Text("Inferred g: %.3f m/s^2 (error %.2f%%)", gravityMeasured, std::abs(gravityMeasured - kGravity) / kGravity * 100.0);
+            }
         }
         else if (mode == 1)
         {
-            reset |= ImGui::SliderInt("Raised balls", &newton.raisedCount, 1, 3);
-            reset |= ImGui::SliderFloat("Release angle (deg)", &newton.releaseAngle, 10.0f, 90.0f, "%.1f");
+            resetExperiment |= ImGui::SliderInt("Selected left balls", &selectedBalls, 1, 3);
+            constexpr float maxCradleAngle = 89.5f;
+            resetExperiment |= ImGui::SliderFloat("Pull angle (deg)", &cradlePullAngle, 0.0f, maxCradleAngle, "%.1f");
+            resetExperiment |= ImGui::SliderFloat("Release angle (deg)", &newton.releaseAngle, 10.0f, maxCradleAngle, "%.1f");
             for (int index = 0; index < 5; ++index)
             {
                 char label[32];
                 std::snprintf(label, sizeof(label), "Ball %d mass (kg)", index + 1);
                 ImGui::SliderFloat(label, &newton.mass[index], 0.05f, 0.5f, "%.2f");
             }
+            ImGui::Text("Use Pull angle or drag the selected balls in the viewport (max %.1f deg).", maxCradleAngle);
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left) && !io.WantCaptureMouse)
+            {
+                draggingCradle = true;
+                const ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+                cradlePullAngle = std::clamp(std::abs(delta.y) * 0.35f, 0.0f, 90.0f);
+            }
+            if (draggingCradle && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+            {
+                newton.raisedCount = selectedBalls;
+                newton.releaseAngle = std::clamp(cradlePullAngle, 0.0f, maxCradleAngle);
+                newton.reset(); draggingCradle = false;
+            }
+            if (ImGui::Button(running ? "Pause" : "Release cradle"))
+            {
+                if (!running)
+                {
+                    bool othersStill = true;
+                    for (int i = selectedBalls; i < 5; ++i) othersStill &= std::abs(newton.velocity[i]) < 0.02f && std::abs(newton.angle[i]) < 0.03f;
+                    if (othersStill)
+                    {
+                        newton.raisedCount = selectedBalls;
+                        newton.releaseAngle = std::clamp(cradlePullAngle > 0.0f ? cradlePullAngle : newton.releaseAngle, 0.0f, maxCradleAngle);
+                        newton.reset(); running = true; cradleHeights.clear();
+                    }
+                    else ImGui::TextWrapped("Wait for the other balls to stop before releasing.");
+                }
+                else running = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Record height"))
+            {
+                recordedLiftHeight = 1.0f - std::cos(std::abs(newton.angle[4]));
+                cradleHeights.push_back(recordedLiftHeight);
+            }
+            ImGui::Text("Rightmost ball lift: %.3f m; trials: %d / 3", recordedLiftHeight, static_cast<int>(cradleHeights.size()));
+            if (!cradleHeights.empty())
+            {
+                const float avgHeight = std::accumulate(cradleHeights.begin(), cradleHeights.end(), 0.0f) / cradleHeights.size();
+                const float pBefore = newton.mass[0] * std::sqrt(2.0f * kGravity * (1.0f - std::cos(newton.releaseAngle * kDegrees)));
+                const float pAfter = newton.mass[4] * std::sqrt(2.0f * kGravity * avgHeight);
+                const float momentumError = pBefore > 1e-5f ? std::abs(pAfter - pBefore) / pBefore * 100.0f : 0.0f;
+                const float kineticLoss = pBefore > 1e-5f ? std::clamp(1.0f - (pAfter * pAfter / (2.0f * newton.mass[4])) / (pBefore * pBefore / (2.0f * newton.mass[0])), 0.0f, 1.0f) * 100.0f : 0.0f;
+                ImGui::Text("Momentum deviation: %.1f%%; kinetic energy loss: %.1f%%", momentumError, kineticLoss);
+            }
         }
         else
         {
-            reset |= ImGui::SliderFloat("Length (m)", &coneLength, 0.5f, 2.0f, "%.2f");
-            reset |= ImGui::SliderFloat("Angular speed (rad/s)", &coneSpeed, 0.5f, 5.0f, "%.2f");
+            resetExperiment |= ImGui::SliderFloat("Length (m)", &coneLength, 0.5f, 2.0f, "%.2f");
+            constexpr float maxSafeConeSpeed = 4.0f;
+            resetExperiment |= ImGui::SliderFloat("Angular speed (rad/s)", &coneSpeed, 0.5f, maxSafeConeSpeed, "%.2f");
             ImGui::SliderFloat("Bob mass (kg)", &coneMass, 0.05f, 0.5f, "%.2f");
-            if (coneSpeed * coneSpeed * coneLength <= kGravity)
-                ImGui::TextWrapped("Speed too low for a steady cone: bob hangs vertically.");
-            else
-                ImGui::Text("Cone angle: %.1f deg", std::acos(kGravity / (coneSpeed * coneSpeed * coneLength)) / kDegrees);
+            if (coneSpeed > maxSafeConeSpeed)
+            {
+                coneSpeed = maxSafeConeSpeed; running = false;
+                ImGui::TextWrapped("Safety limit exceeded. The conical pendulum was stopped.");
+            }
+            if (ImGui::Button(running ? "Pause" : "Start"))
+            {
+                running = !running;
+                if (running) { coneTrailCount = 0; simulationTime = 0.0f; coneRunStart = glfwGetTime(); coneLastSample = coneRunStart; }
+            }
+            ImGui::SameLine();
+            const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
+            const float measuredRadius = coneLength * std::sqrt(1.0f - cosine * cosine);
+            const float theoreticalOmega = std::sqrt(kGravity / std::max(0.01f, coneLength * cosine));
+            if (ImGui::Button("Record period") && simulationTime > 0.0f)
+            {
+                conePeriods.push_back(simulationTime);
+                simulationTime = 0.0f;
+                coneRunStart = glfwGetTime();
+            }
+            if (!conePeriods.empty())
+            {
+                const double measuredPeriod = std::accumulate(conePeriods.begin(), conePeriods.end(), 0.0) / conePeriods.size();
+                const float measuredOmega = static_cast<float>(2.0 * kPi / measuredPeriod);
+                const float theoreticalOmegaForRadius = measuredRadius > 0.001f ? std::sqrt(kGravity / std::max(0.001f, coneLength * std::sqrt(1.0f - std::pow(measuredRadius / coneLength, 2.0f)))) : coneSpeed;
+                ImGui::Text("Measured omega: %.3f rad/s; theory: %.3f; error %.1f%%", measuredOmega, theoreticalOmegaForRadius, std::abs(measuredOmega - theoreticalOmegaForRadius) / std::max(0.001f, theoreticalOmegaForRadius) * 100.0f);
+            }
+            ImGui::Text("Radius: %.3f m | Theoretical omega: %.3f rad/s", measuredRadius, theoreticalOmega);
+            ImGui::Text("Elapsed: %.2f s | drag to orbit, scroll to zoom", simulationTime);
         }
-        if (reset)
+        if (resetExperiment)
         {
-            simulationTime = 0.0f;
-            accumulator = 0.0f;
-            newton.reset();
+            running = false; simulationTime = 0.0f; accumulator = 0.0f;
+            crossingCount = 0; coneTrailCount = 0; cradleHeights.clear(); newton.reset();
         }
         ImGui::Checkbox("Enable shadow map", &enableShadows);
         ImGui::Text("Drag to orbit, scroll to zoom");
@@ -276,21 +389,45 @@ int runApplication()
                 }
             }
         }
+        if (mode == 2 && running && now - coneLastSample >= 0.04 && coneTrailCount < static_cast<int>(coneTrail.size()))
+        {
+            const float cosineForTrail = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
+            const float trailRadius = coneLength * std::sqrt(1.0f - cosineForTrail * cosineForTrail);
+            coneTrail[coneTrailCount++] = {trailRadius * std::cos(coneSpeed * static_cast<float>(simulationTime)), 0.0f,
+                                           trailRadius * std::sin(coneSpeed * static_cast<float>(simulationTime))};
+            coneLastSample = now;
+        }
         std::vector<DrawItem> items = {
             {&cube, translate({0.0f, -0.12f, 0.0f}) * scale({6.0f, 0.12f, 4.5f}), {0.34f, 0.37f, 0.40f}}};
         const Vec3 steel{0.70f, 0.75f, 0.79f};
         const Vec3 stringColor{0.82f, 0.80f, 0.71f};
         if (mode == 0)
         {
-            constexpr float frameTop = 2.8f;
+            const float frameTop = pendulum.length + 1.8f;
             constexpr float frameBeamHalfThickness = 0.055f;
             constexpr float hingeRadius = 0.045f;
             constexpr float bobRadius = 0.14f;
             const Vec3 pivot{0.0f, frameTop - frameBeamHalfThickness, 0.0f};
-            pendulum.angle = singleAngle * kDegrees * std::cos(std::sqrt(kGravity / pendulum.length) * simulationTime);
+            camera.target.y = frameTop * 0.52f;
+            if (running)
+            {
+                const float omega = std::sqrt(kGravity / pendulum.length);
+                pendulum.angle = singleAngle * kDegrees * std::cos(omega * static_cast<float>(simulationTime));
+                if (crossingCount < static_cast<int>(pendulumCrossings.size()) && simulationTime > 0.0f)
+                {
+                    const int previousHalfCycles = static_cast<int>(std::floor(omega * (simulationTime - frameTime) / kPi));
+                    const int currentHalfCycles = static_cast<int>(std::floor(omega * simulationTime / kPi));
+                    if (currentHalfCycles > previousHalfCycles)
+                    {
+                        pendulumCrossings[crossingCount++] = now;
+                        if (crossingCount >= 21) running = false;
+                    }
+                }
+            }
             const PendulumPose pose = makePendulumPose(pendulum, pivot);
             const Vec3 direction = normalize(pose.bobPosition - pose.pivot);
-            addStand(items, cube, 0.0f, 1.5f, frameTop);
+            const float supportWidth = 2.0f * (pendulum.length * std::sin(15.0f * kDegrees) + bobRadius + 0.16f);
+            addStand(items, cube, 0.0f, std::max(1.5f, supportWidth), frameTop);
             addBar(items, cube, pose.pivot, pose.bobPosition - direction * bobRadius, 0.012f, stringColor);
             items.push_back({&hinge, translate(pose.pivot) * scale({hingeRadius, hingeRadius, hingeRadius}), steel});
             items.push_back({&sphere, translate(pose.bobPosition) * scale({bobRadius, bobRadius, bobRadius}), steel});
@@ -302,15 +439,18 @@ int runApplication()
             constexpr float hingeRadius = 0.045f;
             constexpr float ballRadius = 0.105f;
             constexpr float ballSpacing = 0.215f;
-            addStand(items, cube, 0.0f, 2.1f, frameTop);
+            constexpr float cradleSupportWidth = 3.35f;
+            addStand(items, cube, 0.0f, cradleSupportWidth, frameTop);
             for (int index = 0; index < 5; ++index)
             {
                 const Vec3 pivot{(index - 2) * ballSpacing, frameTop - frameBeamHalfThickness, 0.0f};
+                newton.angle[index] = std::clamp(newton.angle[index], -89.5f * kDegrees, 89.5f * kDegrees);
                 const Vec3 direction{std::sin(newton.angle[index]), -std::cos(newton.angle[index]), 0.0f};
                 const Vec3 bob = pivot + direction;
                 addBar(items, cube, pivot, bob - direction * ballRadius, 0.010f, stringColor);
                 items.push_back({&hinge, translate(pivot) * scale({hingeRadius, hingeRadius, hingeRadius}), steel});
-                items.push_back({&sphere, translate(bob) * scale({ballRadius, ballRadius, ballRadius}), steel});
+                const Vec3 ballColor = index < selectedBalls ? Vec3{0.95f, 0.48f, 0.16f} : steel;
+                items.push_back({&sphere, translate(bob) * scale({ballRadius, ballRadius, ballRadius}), ballColor});
             }
         }
         else
@@ -324,8 +464,22 @@ int runApplication()
             const Vec3 pivot{0.0f, frameTop - frameBeamHalfThickness, 0.0f};
             const Vec3 bob{radius * std::cos(coneSpeed * simulationTime), pivot.y - coneLength * cosine, radius * std::sin(coneSpeed * simulationTime)};
             const Vec3 direction = normalize(bob - pivot);
-            addStand(items, cube, 0.0f, 1.8f, frameTop);
+            const float safeFrameWidth = 2.0f * (radius + bobRadius + 0.25f);
+            addStand(items, cube, 0.0f, std::max(1.8f, safeFrameWidth), frameTop);
             items.push_back({&cube, translate({0.0f, 0.22f, 0.0f}) * scale({1.25f, 0.035f, 1.25f}), {0.69f, 0.55f, 0.32f}});
+            const Vec3 trailColor{0.92f, 0.32f, 0.12f};
+            for (int i = 1; i < coneTrailCount; ++i)
+                addBar(items, cube, coneTrail[i - 1] + Vec3{0.0f, 0.27f, 0.0f}, coneTrail[i] + Vec3{0.0f, 0.27f, 0.0f}, 0.008f, trailColor);
+            for (int ring = 1; ring <= 4; ++ring)
+            {
+                const float r = ring * 0.22f;
+                for (int segment = 0; segment < 48; ++segment)
+                {
+                    const float a0 = 2.0f * kPi * segment / 48.0f;
+                    const float a1 = 2.0f * kPi * (segment + 1) / 48.0f;
+                    addBar(items, cube, {r * std::cos(a0), 0.26f, r * std::sin(a0)}, {r * std::cos(a1), 0.26f, r * std::sin(a1)}, 0.003f, {0.30f, 0.25f, 0.16f});
+                }
+            }
             addBar(items, cube, pivot, bob - direction * bobRadius, 0.012f, stringColor);
             items.push_back({&hinge, translate(pivot) * scale({hingeRadius, hingeRadius, hingeRadius}), steel});
             items.push_back({&sphere, translate(bob) * scale({bobRadius, bobRadius, bobRadius}), steel});

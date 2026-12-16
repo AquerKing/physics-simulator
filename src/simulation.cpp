@@ -19,6 +19,17 @@ void NewtonState::step(float dt)
         {
             velocity[index] -= kGravity / length * std::sin(angle[index]) * dt;
             angle[index] += velocity[index] * dt;
+            constexpr float maxSupportClearAngle = 89.5f * kDegrees;
+            if (angle[index] > maxSupportClearAngle)
+            {
+                angle[index] = maxSupportClearAngle;
+                velocity[index] = 0.0f;
+            }
+            else if (angle[index] < -maxSupportClearAngle)
+            {
+                angle[index] = -maxSupportClearAngle;
+                velocity[index] = 0.0f;
+            }
         }
         for (int pass = 0; pass < 4; ++pass)
         {
