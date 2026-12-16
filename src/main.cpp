@@ -15,6 +15,8 @@
 namespace
 {
 constexpr float kPi = 3.14159265359f;
+constexpr float kGravity = 9.81f;
+constexpr float kDegrees = kPi / 180.0f;
 
 struct Vec3
 {
@@ -156,11 +158,10 @@ Mat4 lookAt(const Vec3& eye, const Vec3& target, const Vec3& up)
 
 struct PendulumState
 {
-    // This is the boundary where a future physics solver can publish its state.
-    float angle = 0.18f;
+    float angle = 5.0f * kDegrees;
     float angularVelocity = 0.0f;
-    float length = 1.65f;
-    float mass = 1.0f;
+    float length = 1.0f;
+    float mass = 0.2f;
 };
 
 struct PendulumPose
@@ -168,6 +169,57 @@ struct PendulumPose
     Vec3 pivot;
     Vec3 direction;
     Vec3 bobPosition;
+};
+
+struct NewtonState
+{
+    float mass[5]{0.1f, 0.1f, 0.1f, 0.1f, 0.1f};
+    float angle[5]{};
+    float velocity[5]{};
+    float releaseAngle = 30.0f;
+    int raisedCount = 1;
+
+    void reset()
+    {
+        for (int index = 0; index < 5; ++index)
+        {
+            angle[index] = index < raisedCount ? -releaseAngle * kDegrees : 0.0f;
+            velocity[index] = 0.0f;
+        }
+    }
+
+    void step(float dt)
+    {
+        constexpr float length = 1.0f;
+        constexpr float diameter = 0.24f;
+        for (int index = 0; index < 5; ++index)
+        {
+            velocity[index] -= kGravity / length * std::sin(angle[index]) * dt;
+            angle[index] += velocity[index] * dt;
+        }
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            for (int index = 0; index < 4; ++index)
+            {
+                const float leftX = index * diameter + length * std::sin(angle[index]);
+                const float rightX = (index + 1) * diameter + length * std::sin(angle[index + 1]);
+                if (rightX - leftX >= diameter)
+                    continue;
+                const float leftSpeed = length * std::cos(angle[index]) * velocity[index];
+                const float rightSpeed = length * std::cos(angle[index + 1]) * velocity[index + 1];
+                const float overlap = diameter - (rightX - leftX);
+                const float totalMass = mass[index] + mass[index + 1];
+                angle[index] -= overlap * mass[index + 1] / totalMass / (length * std::max(0.15f, std::cos(angle[index])));
+                angle[index + 1] += overlap * mass[index] / totalMass / (length * std::max(0.15f, std::cos(angle[index + 1])));
+                if (leftSpeed > rightSpeed)
+                {
+                    const float impulse = 2.0f * (leftSpeed - rightSpeed) / (1.0f / mass[index] + 1.0f / mass[index + 1]);
+                    velocity[index] -= impulse / (mass[index] * length * std::max(0.15f, std::cos(angle[index])));
+                    velocity[index + 1] += impulse / (mass[index + 1] * length * std::max(0.15f, std::cos(angle[index + 1])));
+                }
+            }
+        }
+    }
 };
 
 PendulumPose makePendulumPose(const PendulumState& state, const Vec3& pivot)
@@ -370,6 +422,39 @@ struct DrawItem
     Vec3 color;
 };
 
+void addBar(std::vector<DrawItem>& items, const Mesh& cube, const Vec3& start, const Vec3& end, float radius, const Vec3& color)
+{
+    const Vec3 direction = end - start;
+    const float length = std::sqrt(dot(direction, direction));
+    if (length < 0.0001f)
+        return;
+    const Vec3 vertical = direction * (1.0f / length);
+    const Vec3 reference = std::abs(vertical.z) < 0.9f ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{1.0f, 0.0f, 0.0f};
+    const Vec3 horizontal = normalize(cross(vertical, reference));
+    const Vec3 depth = cross(horizontal, vertical);
+    Mat4 orientation = Mat4::identity();
+    orientation.value[0] = horizontal.x;
+    orientation.value[1] = horizontal.y;
+    orientation.value[2] = horizontal.z;
+    orientation.value[4] = vertical.x;
+    orientation.value[5] = vertical.y;
+    orientation.value[6] = vertical.z;
+    orientation.value[8] = depth.x;
+    orientation.value[9] = depth.y;
+    orientation.value[10] = depth.z;
+    items.push_back({&cube, translate((start + end) * 0.5f) * orientation * scale({radius, length * 0.5f, radius}), color});
+}
+
+void addStand(std::vector<DrawItem>& items, const Mesh& cube, float centerX, float width, float height)
+{
+    const Vec3 metal{0.24f, 0.29f, 0.33f};
+    const Vec3 base{0.12f, 0.16f, 0.19f};
+    items.push_back({&cube, translate({centerX, 0.10f, 0.0f}) * scale({width * 0.55f, 0.10f, 0.48f}), base});
+    for (float side : {-1.0f, 1.0f})
+        addBar(items, cube, {centerX + side * width * 0.5f, 0.20f, 0.0f}, {centerX + side * width * 0.5f, height, 0.0f}, 0.045f, metal);
+    addBar(items, cube, {centerX - width * 0.5f, height, 0.0f}, {centerX + width * 0.5f, height, 0.0f}, 0.055f, metal);
+}
+
 void drawDepthItems(GLint modelLocation, const std::vector<DrawItem>& items)
 {
     for (const DrawItem& item : items)
@@ -528,7 +613,19 @@ int main()
     Mesh sphere = makeSphere(24, 32);
 
     PendulumState pendulum;
+    NewtonState newton;
+    newton.reset();
+    float singleAngle = 5.0f;
+    float coneLength = 1.0f;
+    float coneSpeed = 2.0f;
+    float coneMass = 0.2f;
+    float simulationTime = 0.0f;
+    float accumulator = 0.0f;
+    double lastFrame = glfwGetTime();
+    bool running = true;
+    int mode = 0;
     Camera camera;
+    camera.target = {0.0f, 1.5f, 0.0f};
     glfwSetWindowUserPointer(window, &camera);
     glfwSetScrollCallback(window, scrollCallback);
 
@@ -574,32 +671,112 @@ int main()
 
         if (showDemoWindow)
             ImGui::ShowDemoWindow(&showDemoWindow);
-        ImGui::Begin("Pendulum Experiment");
-        ImGui::Text("3D laboratory scene");
+        ImGui::Begin("Pendulum Laboratory");
+        const char* modes[] = {"Simple pendulum", "Newton's cradle", "Conical pendulum"};
+        if (ImGui::Combo("Experiment", &mode, modes, 3))
+        {
+            simulationTime = 0.0f;
+            accumulator = 0.0f;
+            newton.reset();
+        }
         ImGui::Separator();
+        bool reset = ImGui::Button(running ? "Pause" : "Resume");
+        if (reset)
+            running = !running;
+        ImGui::SameLine();
+        reset = ImGui::Button("Reset");
+        if (mode == 0)
+        {
+            reset |= ImGui::SliderFloat("Length (m)", &pendulum.length, 0.5f, 2.0f, "%.2f");
+            reset |= ImGui::SliderFloat("Release angle (deg)", &singleAngle, 2.0f, 15.0f, "%.1f");
+            ImGui::SliderFloat("Bob mass (kg)", &pendulum.mass, 0.05f, 0.5f, "%.2f");
+            ImGui::Text("Period: %.2f s", 2.0f * kPi * std::sqrt(pendulum.length / kGravity));
+        }
+        else if (mode == 1)
+        {
+            reset |= ImGui::SliderInt("Raised balls", &newton.raisedCount, 1, 3);
+            reset |= ImGui::SliderFloat("Release angle (deg)", &newton.releaseAngle, 10.0f, 90.0f, "%.1f");
+            for (int index = 0; index < 5; ++index)
+            {
+                char label[32];
+                std::snprintf(label, sizeof(label), "Ball %d mass (kg)", index + 1);
+                ImGui::SliderFloat(label, &newton.mass[index], 0.05f, 0.5f, "%.2f");
+            }
+        }
+        else
+        {
+            reset |= ImGui::SliderFloat("Length (m)", &coneLength, 0.5f, 2.0f, "%.2f");
+            reset |= ImGui::SliderFloat("Angular speed (rad/s)", &coneSpeed, 0.5f, 5.0f, "%.2f");
+            ImGui::SliderFloat("Bob mass (kg)", &coneMass, 0.05f, 0.5f, "%.2f");
+            if (coneSpeed * coneSpeed * coneLength <= kGravity)
+                ImGui::TextWrapped("Speed too low for a steady cone: bob hangs vertically.");
+            else
+                ImGui::Text("Cone angle: %.1f deg", std::acos(kGravity / (coneSpeed * coneSpeed * coneLength)) / kDegrees);
+        }
+        if (reset)
+        {
+            simulationTime = 0.0f;
+            accumulator = 0.0f;
+            newton.reset();
+        }
         ImGui::Checkbox("Enable shadow map", &enableShadows);
-        ImGui::SliderFloat("Pendulum angle", &pendulum.angle, -0.75f, 0.75f, "%.2f rad");
-        ImGui::Text("Length: %.2f m", pendulum.length);
-        ImGui::Text("Camera distance: %.2f", camera.distance);
+        ImGui::Text("Drag to orbit, scroll to zoom");
         ImGui::Checkbox("Show ImGui Demo", &showDemoWindow);
         ImGui::Text("FPS %.1f", io.Framerate);
         ImGui::End();
 
-        const Vec3 pivot{0.0f, 3.0f, 0.0f};
-        const PendulumPose pendulumPose = makePendulumPose(pendulum, pivot);
-        const float rodRadius = 0.022f;
-        const float pivotRadius = 0.12f;
-        const float bobRadius = 0.23f;
-        const float visibleRodLength = std::max(0.05f, pendulum.length - pivotRadius - bobRadius);
-        const Vec3 rodCenter = pendulumPose.pivot + pendulumPose.direction * (pivotRadius + visibleRodLength * 0.5f);
+        const double now = glfwGetTime();
+        const float frameTime = std::min(0.05f, static_cast<float>(now - lastFrame));
+        lastFrame = now;
+        if (running)
+        {
+            simulationTime += frameTime;
+            if (mode == 1)
+            {
+                accumulator += frameTime;
+                while (accumulator >= 1.0f / 480.0f)
+                {
+                    newton.step(1.0f / 480.0f);
+                    accumulator -= 1.0f / 480.0f;
+                }
+            }
+        }
         std::vector<DrawItem> items = {
-            {&cube, translate({0.0f, -0.12f, 0.0f}) * scale({6.0f, 0.12f, 4.5f}), {0.34f, 0.37f, 0.40f}},
-            {&cube, translate({0.0f, 0.16f, -0.52f}) * scale({1.65f, 0.16f, 0.95f}), {0.16f, 0.20f, 0.25f}},
-            {&cube, translate({0.0f, 1.65f, -1.05f}) * scale({0.14f, 1.65f, 0.14f}), {0.19f, 0.23f, 0.28f}},
-            {&cube, translate({0.0f, 3.15f, -0.52f}) * scale({0.16f, 0.16f, 0.67f}), {0.20f, 0.25f, 0.30f}},
-            {&cube, translate(rodCenter) * rotateZ(std::atan2(pendulumPose.direction.x, -pendulumPose.direction.y)) * scale({rodRadius, visibleRodLength * 0.5f, rodRadius}), {0.78f, 0.80f, 0.83f}},
-            {&sphere, translate(pendulumPose.bobPosition) * scale({bobRadius, bobRadius, bobRadius}), {0.72f, 0.27f, 0.08f}},
-            {&sphere, translate(pendulumPose.pivot) * scale({pivotRadius, pivotRadius, pivotRadius}), {0.82f, 0.82f, 0.84f}}};
+            {&cube, translate({0.0f, -0.12f, 0.0f}) * scale({6.0f, 0.12f, 4.5f}), {0.34f, 0.37f, 0.40f}}};
+        const Vec3 steel{0.70f, 0.75f, 0.79f};
+        const Vec3 stringColor{0.82f, 0.80f, 0.71f};
+        if (mode == 0)
+        {
+            addStand(items, cube, 0.0f, 1.5f, 2.8f);
+            pendulum.angle = singleAngle * kDegrees * std::cos(std::sqrt(kGravity / pendulum.length) * simulationTime);
+            const PendulumPose pose = makePendulumPose(pendulum, {0.0f, 2.8f, 0.0f});
+            addBar(items, cube, pose.pivot, pose.bobPosition, 0.008f, stringColor);
+            items.push_back({&sphere, translate(pose.bobPosition) * scale({0.12f, 0.12f, 0.12f}), steel});
+            items.push_back({&sphere, translate(pose.pivot) * scale({0.07f, 0.07f, 0.07f}), steel});
+        }
+        else if (mode == 1)
+        {
+            addStand(items, cube, 0.0f, 2.1f, 2.6f);
+            for (int index = 0; index < 5; ++index)
+            {
+                const Vec3 pivot{(index - 2) * 0.24f, 2.6f, 0.0f};
+                const Vec3 bob = pivot + Vec3{std::sin(newton.angle[index]), -std::cos(newton.angle[index]), 0.0f};
+                addBar(items, cube, pivot, bob, 0.007f, stringColor);
+                items.push_back({&sphere, translate(bob) * scale({0.12f, 0.12f, 0.12f}), steel});
+            }
+        }
+        else
+        {
+            addStand(items, cube, 0.0f, 1.8f, 2.8f);
+            items.push_back({&cube, translate({0.0f, 0.22f, 0.0f}) * scale({1.25f, 0.035f, 1.25f}), {0.69f, 0.55f, 0.32f}});
+            const float cosine = std::min(1.0f, kGravity / (coneSpeed * coneSpeed * coneLength));
+            const float radius = coneLength * std::sqrt(1.0f - cosine * cosine);
+            const Vec3 pivot{0.0f, 2.8f, 0.0f};
+            const Vec3 bob{radius * std::cos(coneSpeed * simulationTime), pivot.y - coneLength * cosine, radius * std::sin(coneSpeed * simulationTime)};
+            addBar(items, cube, pivot, bob, 0.008f, stringColor);
+            items.push_back({&sphere, translate(bob) * scale({0.12f, 0.12f, 0.12f}), steel});
+            items.push_back({&sphere, translate(pivot) * scale({0.07f, 0.07f, 0.07f}), steel});
+        }
 
         if (enableShadows)
         {
