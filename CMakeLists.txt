@@ -15,6 +15,10 @@ add_executable(
 
     # Source files
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/application.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/math.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/simulation.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/render.cpp"
     "${IMGUI_DIR}/imgui.cpp"
     "${IMGUI_DIR}/imgui_demo.cpp"
     "${IMGUI_DIR}/imgui_draw.cpp"
@@ -22,6 +26,8 @@ add_executable(
     "${IMGUI_DIR}/imgui_widgets.cpp"
     "${IMGUI_DIR}/backends/imgui_impl_glfw.cpp"
     "${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp"
+
+    "${CMAKE_CURRENT_SOURCE_DIR}/third-party/glad/src/gl.c"
 )
 
 target_include_directories(physics_simulator PRIVATE
@@ -29,6 +35,8 @@ target_include_directories(physics_simulator PRIVATE
     "${IMGUI_DIR}"
     "${IMGUI_DIR}/backends"
     "${CMAKE_CURRENT_SOURCE_DIR}/third-party/glfw/deps"
+
+    "${CMAKE_CURRENT_SOURCE_DIR}/third-party/glad/include"
 )
 
 target_link_libraries(physics_simulator PRIVATE glfw OpenGL::GL)
