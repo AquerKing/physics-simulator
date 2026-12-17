@@ -183,6 +183,9 @@ int runApplication()
     bool cradleTrialRecorded = false;
     int selectedBalls = 1;
     std::array<float, 3> measuredCradleHeights{};
+    std::array<bool, 3> cradleHeightSet{};
+    int guideOutputSlot = -1;
+    float guideHeight = 0.0f;
     float cradleInputHeight = 0.0f;
     float cradleDragStartY = 0.0f;
     float cradleDragStartAngle = 0.0f;
@@ -197,6 +200,9 @@ int runApplication()
         newton.reset();
         cradleInputHeight = 0.0f;
         measuredCradleHeights.fill(0.0f);
+        cradleHeightSet.fill(false);
+        guideOutputSlot = -1;
+        guideHeight = 0.0f;
     };
     resetCradleSimulation();
     Camera camera;
@@ -402,6 +408,9 @@ int runApplication()
                         newton.reset();
                         cradleInputHeight = 1.0f - std::cos(newton.releaseAngle * kDegrees);
                         measuredCradleHeights.fill(0.0f);
+                        cradleHeightSet.fill(false);
+                        guideOutputSlot = -1;
+                        guideHeight = 0.0f;
                         cradleTrialRecorded = false;
                         accumulator = 0.0f;
                         simulationTime = 0.0f;
@@ -426,17 +435,19 @@ int runApplication()
             const float inputHeight = cradleStarted ? cradleInputHeight : 1.0f - std::cos(newton.releaseAngle * kDegrees);
             ImGui::Text("Pull height: %.3f m | impact speed: %.3f m/s", inputHeight,
                         std::sqrt(2.0f * kGravity * inputHeight));
-            ImGui::TextWrapped("At the highest right swing, pause, read height from the ruler (0.1 m/tick), enter it below, then record.");
-            ImGui::BeginDisabled(!cradleStarted || cradleTrialRecorded);
+            ImGui::TextWrapped("Pause near the highest swing; use the slider beside the ruler to align its guide with the ball center. Select each outgoing ball and save its reading.");
             bool allHeightsEntered = true;
             for (int index = 0; index < selectedBalls; ++index)
             {
-                char label[36];
-                std::snprintf(label, sizeof(label), "Ball %d height (m)", firstOutput + index + 1);
-                ImGui::DragFloat(label, &measuredCradleHeights[index], 0.001f, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                allHeightsEntered &= measuredCradleHeights[index] > 0.0f;
+                ImGui::Text("Ball %d: %s", firstOutput + index + 1,
+                    cradleHeightSet[index] ? "height saved" : "awaiting ruler reading");
+                if (cradleHeightSet[index])
+                {
+                    ImGui::SameLine();
+                    ImGui::Text("%.3f m", measuredCradleHeights[index]);
+                }
+                allHeightsEntered &= cradleHeightSet[index] && measuredCradleHeights[index] > 0.0f;
             }
-            ImGui::EndDisabled();
             const bool recordDisabled = !cradleStarted || cradleTrialRecorded || !allHeightsEntered;
             if (recordDisabled) ImGui::BeginDisabled();
             if (ImGui::Button("Record height##cradle") && !recordDisabled)
@@ -620,6 +631,58 @@ int runApplication()
                 std::snprintf(label, sizeof(label), "%.1f m", tick * 0.1f);
                 ImGui::GetForegroundDrawList()->AddText({labelPosition.x + 4.0f, labelPosition.y - 7.0f},
                     IM_COL32(255, 222, 115, 255), label);
+            }
+            // A single ruler slider remains available throughout the experiment.
+            // Selecting a ball loads its last saved reading without changing the guide.
+            const ImVec2 rulerTopScreen = projectBall({rulerX, rulerBottom + 1.0f, 0.0f}, rulerViewProjection, io.DisplaySize);
+            const ImVec2 rulerBottomScreen = projectBall({rulerX, rulerBottom, 0.0f}, rulerViewProjection, io.DisplaySize);
+            const float sliderHeight = std::clamp(rulerBottomScreen.y - rulerTopScreen.y, 100.0f, 300.0f);
+            const ImVec2 guideWindowPosition{
+                std::clamp(rulerTopScreen.x + 22.0f, 0.0f, std::max(0.0f, io.DisplaySize.x - 115.0f)),
+                std::clamp(rulerTopScreen.y - 8.0f, 0.0f, std::max(0.0f, io.DisplaySize.y - sliderHeight - 130.0f))};
+            ImGui::SetNextWindowPos(guideWindowPosition);
+            ImGui::SetNextWindowBgAlpha(0.82f);
+            const ImGuiWindowFlags guideFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+            ImGui::Begin("Cradle ruler guide", nullptr, guideFlags);
+            ImGui::VSliderFloat("##rulerHeight", {28.0f, sliderHeight}, &guideHeight,
+                                0.0f, 1.0f, "", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::Text("%.3f m", guideHeight);
+            if (ImGui::RadioButton("No ball", guideOutputSlot == -1))
+                guideOutputSlot = -1;
+            for (int slot = 0; slot < selectedBalls; ++slot)
+            {
+                char label[20];
+                std::snprintf(label, sizeof(label), "Ball %d", 5 - selectedBalls + slot + 1);
+                if (ImGui::RadioButton(label, guideOutputSlot == slot))
+                {
+                    guideOutputSlot = slot;
+                    if (cradleHeightSet[slot]) guideHeight = measuredCradleHeights[slot];
+                }
+            }
+            const bool saveDisabled = !cradleStarted || cradleTrialRecorded || guideOutputSlot < 0 || guideHeight <= 0.0f;
+            if (saveDisabled) ImGui::BeginDisabled();
+            if (ImGui::Button("Save reading") && !saveDisabled)
+            {
+                measuredCradleHeights[guideOutputSlot] = guideHeight;
+                cradleHeightSet[guideOutputSlot] = true;
+            }
+            if (saveDisabled) ImGui::EndDisabled();
+            ImGui::End();
+            const float guideY = rulerBottom + guideHeight;
+            const ImVec2 guideStart = projectBall({-0.85f, guideY, 0.0f}, rulerViewProjection, io.DisplaySize);
+            const ImVec2 guideEnd = projectBall({rulerX, guideY, 0.0f}, rulerViewProjection, io.DisplaySize);
+            ImDrawList* guideDrawList = ImGui::GetForegroundDrawList();
+            guideDrawList->AddLine(guideStart, guideEnd, IM_COL32(115, 234, 255, 210), 2.0f);
+            guideDrawList->AddCircleFilled(guideEnd, 4.0f, IM_COL32(115, 234, 255, 255));
+            if (guideOutputSlot >= 0 && guideOutputSlot < selectedBalls)
+            {
+                const int ballIndex = 5 - selectedBalls + guideOutputSlot;
+                const Vec3 pivot{(ballIndex - 2) * ballSpacing, frameTop - frameBeamHalfThickness, 0.0f};
+                const Vec3 ballCenter = pivot + Vec3{
+                    std::sin(newton.angle[ballIndex]), -std::cos(newton.angle[ballIndex]), 0.0f};
+                const ImVec2 centerScreen = projectBall(ballCenter, rulerViewProjection, io.DisplaySize);
+                guideDrawList->AddCircleFilled(centerScreen, 5.0f, IM_COL32(115, 234, 255, 255));
             }
         }
         else
