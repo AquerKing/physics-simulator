@@ -161,10 +161,7 @@ int runApplication()
     double lastFrame = glfwGetTime();
     bool running = false;
     int mode = 0;
-    std::array<double, 32> pendulumCrossings{};
-    int crossingCount = 0;
-    std::vector<double> pendulumMeasurements;
-    double lastPendulumMeasurement = 0.0;
+    std::vector<double> manualCrossings;
     std::vector<float> cradleHeights;
     std::array<Vec3, 256> coneTrail{};
     int coneTrailCount = 0;
@@ -230,8 +227,7 @@ int runApplication()
             accumulator = 0.0f;
             running = false;
             newton.reset();
-            crossingCount = 0;
-            pendulumMeasurements.clear();
+            manualCrossings.clear();
             cradleHeights.clear();
             conePeriods.clear();
             coneTrailCount = 0;
@@ -244,28 +240,45 @@ int runApplication()
             resetExperiment |= ImGui::SliderFloat("Release angle (deg)", &singleAngle, 2.0f, 15.0f, "%.1f");
             ImGui::SliderFloat("Bob mass (kg)", &pendulum.mass, 0.05f, 0.5f, "%.2f");
             const double theoreticalPeriod = 2.0 * kPi * std::sqrt(pendulum.length / kGravity);
-            ImGui::Text("Theoretical period: %.3f s", theoreticalPeriod);
+            ImGui::Text("Theoretical T: %.3f s", theoreticalPeriod);
+            ImGui::Text("Reference g: %.3f m/s^2", static_cast<double>(kGravity));
             if (ImGui::Button(running ? "Stop" : "Release"))
             {
                 running = !running;
-                if (running) { simulationTime = 0.0f; crossingCount = 0; pendulumCrossings.fill(0.0); }
+                if (running)
+                {
+                    simulationTime = 0.0f;
+                    pendulum.angle = singleAngle * kDegrees;
+                    manualCrossings.clear();
+                }
             }
             ImGui::SameLine();
-            if (ImGui::Button("Record") && crossingCount >= 21)
+            if (ImGui::Button("Manual record") && running)
+                manualCrossings.push_back(simulationTime);
+            ImGui::SameLine();
+            if (ImGui::Button("Reset##simple_pendulum"))
             {
-                lastPendulumMeasurement = (pendulumCrossings[crossingCount - 1] - pendulumCrossings[0]) / (crossingCount - 1);
-                pendulumMeasurements.push_back(lastPendulumMeasurement);
+                running = false;
+                simulationTime = 0.0f;
+                pendulum.angle = singleAngle * kDegrees;
+                manualCrossings.clear();
             }
-            ImGui::Text("Lowest-point passes: %d / 21", crossingCount);
-            if (lastPendulumMeasurement > 0.0)
-                ImGui::Text("Recorded T: %.3f s (%d trials)", lastPendulumMeasurement, static_cast<int>(pendulumMeasurements.size()));
-            if (crossingCount >= 21)
+            const auto& crossings = manualCrossings;
+            ImGui::Text("Lowest-point records: %d", static_cast<int>(crossings.size()));
+            ImGui::TextWrapped("Record each lowest-point pass. At least 11 passes are needed for 5 complete cycles; more records keep updating the result.");
+            if (crossings.size() > 10)
             {
-                const double measured = (pendulumCrossings[20] - pendulumCrossings[0]) / 10.0;
-                const double gravityMeasured = 4.0 * kPi * kPi * pendulum.length / (measured * measured);
-                ImGui::Text("Measured period (10 cycles): %.3f s", measured);
-                lastPendulumMeasurement = measured;
-                ImGui::Text("Inferred g: %.3f m/s^2 (error %.2f%%)", gravityMeasured, std::abs(gravityMeasured - kGravity) / kGravity * 100.0);
+                // Two lowest-point passes make one full cycle. Use the last pass
+                // with the same travel direction as the first recorded pass.
+                const size_t completeCycles = (crossings.size() - 1) / 2;
+                const double measuredPeriod = (crossings[completeCycles * 2] - crossings[0]) / completeCycles;
+                if (measuredPeriod > 0.0)
+                {
+                    const double measuredGravity = 4.0 * kPi * kPi * pendulum.length / (measuredPeriod * measuredPeriod);
+                    ImGui::Text("Measured T: %.3f s (%d complete cycles)", measuredPeriod, static_cast<int>(completeCycles));
+                    ImGui::Text("Measured g: %.3f m/s^2", measuredGravity);
+                    ImGui::Text("Absolute error |g - g_ref|: %.3f m/s^2", std::abs(measuredGravity - kGravity));
+                }
             }
         }
         else if (mode == 1)
@@ -365,7 +378,8 @@ int runApplication()
         if (resetExperiment)
         {
             running = false; simulationTime = 0.0f; accumulator = 0.0f;
-            crossingCount = 0; coneTrailCount = 0; cradleHeights.clear(); newton.reset();
+            manualCrossings.clear();
+            coneTrailCount = 0; cradleHeights.clear(); newton.reset();
         }
         ImGui::Checkbox("Enable shadow map", &enableShadows);
         ImGui::Text("Drag to orbit, scroll to zoom");
@@ -406,23 +420,13 @@ int runApplication()
             const float frameTop = pendulum.length + 1.8f;
             constexpr float frameBeamHalfThickness = 0.055f;
             constexpr float hingeRadius = 0.045f;
-            constexpr float bobRadius = 0.14f;
+            const float bobRadius = 0.09f + (pendulum.mass - 0.05f) * (0.10f / 0.45f);
             const Vec3 pivot{0.0f, frameTop - frameBeamHalfThickness, 0.0f};
             camera.target.y = frameTop * 0.52f;
             if (running)
             {
                 const float omega = std::sqrt(kGravity / pendulum.length);
                 pendulum.angle = singleAngle * kDegrees * std::cos(omega * static_cast<float>(simulationTime));
-                if (crossingCount < static_cast<int>(pendulumCrossings.size()) && simulationTime > 0.0f)
-                {
-                    const int previousHalfCycles = static_cast<int>(std::floor(omega * (simulationTime - frameTime) / kPi));
-                    const int currentHalfCycles = static_cast<int>(std::floor(omega * simulationTime / kPi));
-                    if (currentHalfCycles > previousHalfCycles)
-                    {
-                        pendulumCrossings[crossingCount++] = now;
-                        if (crossingCount >= 21) running = false;
-                    }
-                }
             }
             const PendulumPose pose = makePendulumPose(pendulum, pivot);
             const Vec3 direction = normalize(pose.bobPosition - pose.pivot);
