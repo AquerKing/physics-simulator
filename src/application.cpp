@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include <array>
+#include <deque>
 #include <numeric>
 namespace physics_simulator {
 namespace {
@@ -164,7 +165,7 @@ int runApplication()
     newton.reset();
     float singleAngle = 5.0f;
     float coneLength = 1.0f;
-    float coneSpeed = 2.0f;
+    float coneSpeed = 3.5f;
     float coneMass = 0.2f;
     float simulationTime = 0.0f;
     float accumulator = 0.0f;
@@ -173,11 +174,28 @@ int runApplication()
     int mode = 0;
     std::vector<double> manualCrossings;
     std::vector<CradleTrial> cradleTrials;
-    std::array<Vec3, 256> coneTrail{};
-    int coneTrailCount = 0;
-    double coneRunStart = 0.0;
+    std::deque<std::pair<float, Vec3>> coneTrail;
+    bool coneReferenceSet = false;
+    float coneReferenceAngle = 0.0f;
     double coneLastSample = 0.0;
     std::vector<double> conePeriods;
+    bool coneTiming = false;
+    double coneLastCrossing = 0.0;
+    float coneMeasuredDiameter = 0.0f;
+    bool coneRadiusRecorded = false;
+    auto resetConeMeasurement = [&]() {
+        running = false;
+        simulationTime = 0.0f;
+        coneTrail.clear();
+        coneReferenceSet = false;
+        coneReferenceAngle = 0.0f;
+        coneLastSample = 0.0;
+        conePeriods.clear();
+        coneTiming = false;
+        coneLastCrossing = 0.0;
+        coneMeasuredDiameter = 0.0f;
+        coneRadiusRecorded = false;
+    };
     bool draggingCradle = false;
     bool cradleStarted = false;
     bool cradleTrialRecorded = false;
@@ -311,7 +329,11 @@ int runApplication()
             manualCrossings.clear();
             cradleTrials.clear();
             conePeriods.clear();
-            coneTrailCount = 0;
+            coneTrail.clear();
+            coneReferenceSet = false;
+            coneTiming = false;
+            coneRadiusRecorded = false;
+            coneMeasuredDiameter = 0.0f;
         }
         ImGui::Separator();
         bool resetExperiment = false;
@@ -503,45 +525,85 @@ int runApplication()
         }
         else
         {
-            resetExperiment |= ImGui::SliderFloat("Length (m)", &coneLength, 0.5f, 2.0f, "%.2f");
+            resetExperiment |= ImGui::SliderFloat("Length (m)", &coneLength, 0.65f, 2.0f, "%.2f");
             constexpr float maxSafeConeSpeed = 4.0f;
-            resetExperiment |= ImGui::SliderFloat("Angular speed (rad/s)", &coneSpeed, 0.5f, maxSafeConeSpeed, "%.2f");
+            const float minimumConeSpeed = std::sqrt(kGravity / coneLength) + 0.02f;
+            coneSpeed = std::clamp(coneSpeed, minimumConeSpeed, maxSafeConeSpeed);
+            resetExperiment |= ImGui::SliderFloat("Angular speed (rad/s)", &coneSpeed, minimumConeSpeed, maxSafeConeSpeed, "%.2f");
             ImGui::SliderFloat("Bob mass (kg)", &coneMass, 0.05f, 0.5f, "%.2f");
             if (coneSpeed > maxSafeConeSpeed)
             {
                 coneSpeed = maxSafeConeSpeed; running = false;
                 ImGui::TextWrapped("Safety limit exceeded. The conical pendulum was stopped.");
             }
-            if (ImGui::Button(running ? "Pause" : "Start"))
+            if (ImGui::Button(running ? "Pause" : simulationTime > 0.0f ? "Resume" : "Start"))
             {
                 running = !running;
-                if (running) { coneTrailCount = 0; simulationTime = 0.0f; coneRunStart = glfwGetTime(); coneLastSample = coneRunStart; }
+                if (running) coneLastSample = glfwGetTime();
             }
             ImGui::SameLine();
-            const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
-            const float measuredRadius = coneLength * std::sqrt(1.0f - cosine * cosine);
-            const float theoreticalOmega = std::sqrt(kGravity / std::max(0.01f, coneLength * cosine));
-            if (ImGui::Button("Record period") && simulationTime > 0.0f)
+            if (ImGui::Button("Reset experiment")) resetConeMeasurement();
+            const bool canMarkReference = !running && simulationTime > 0.0f;
+            ImGui::BeginDisabled(!canMarkReference);
+            if (ImGui::Button(coneReferenceSet ? "Move reference to bob" : "Mark reference point"))
             {
-                conePeriods.push_back(simulationTime);
-                simulationTime = 0.0f;
-                coneRunStart = glfwGetTime();
+                coneReferenceAngle = coneSpeed * simulationTime;
+                coneReferenceSet = true;
+                conePeriods.clear();
+                coneTiming = false;
+                coneLastCrossing = 0.0;
             }
+            ImGui::EndDisabled();
+            if (coneReferenceSet) ImGui::Text("Reference point marked on the sand tray.");
+            const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
+            const float displayedRadius = coneLength * std::sqrt(1.0f - cosine * cosine);
+            ImGui::Text("Sand tray rings: 0.22 m per division | displayed radius: %.3f m", displayedRadius);
+            ImGui::TextWrapped("Measure the trail diameter using the rings, or use the displayed radius. Confirm the reading before calculating.");
+            ImGui::SliderFloat("Measured diameter (m)", &coneMeasuredDiameter, 0.0f, 2.0f * coneLength, "%.3f");
+            if (ImGui::IsItemEdited()) coneRadiusRecorded = false;
+            if (ImGui::Button("Use displayed radius")) { coneMeasuredDiameter = 2.0f * displayedRadius; coneRadiusRecorded = false; }
+            ImGui::SameLine();
+            if (ImGui::Button("Save radius reading"))
+                coneRadiusRecorded = coneMeasuredDiameter > 0.0f && coneMeasuredDiameter < 2.0f * coneLength;
+            if (coneRadiusRecorded) ImGui::Text("Recorded radius: %.3f m", coneMeasuredDiameter * 0.5f);
+            else ImGui::Text("Enter a diameter between 0 and %.2f m, then save the reading.", 2.0f * coneLength);
+            ImGui::Separator();
+            ImGui::TextWrapped("Pause to mark the bob position on the sand tray. Resume, then click Start timing at the mark; click Record one cycle on each subsequent pass.");
+            const bool canTime = running && displayedRadius > 0.001f;
+            ImGui::BeginDisabled(!canTime);
+            if (ImGui::Button(coneTiming ? "Record one cycle" : "Start timing"))
+            {
+                if (coneTiming)
+                    conePeriods.push_back(static_cast<double>(simulationTime) - coneLastCrossing);
+                coneLastCrossing = simulationTime;
+                coneTiming = true;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::Button("Clear timing")) { conePeriods.clear(); coneTiming = false; coneLastCrossing = 0.0; }
+            ImGui::Text("Completed cycles: %d | running time: %.2f s", static_cast<int>(conePeriods.size()), simulationTime);
+            if (coneTiming) ImGui::Text("Time since last crossing: %.2f s", simulationTime - coneLastCrossing);
             if (!conePeriods.empty())
             {
                 const double measuredPeriod = std::accumulate(conePeriods.begin(), conePeriods.end(), 0.0) / conePeriods.size();
-                const float measuredOmega = static_cast<float>(2.0 * kPi / measuredPeriod);
-                const float theoreticalOmegaForRadius = measuredRadius > 0.001f ? std::sqrt(kGravity / std::max(0.001f, coneLength * std::sqrt(1.0f - std::pow(measuredRadius / coneLength, 2.0f)))) : coneSpeed;
-                ImGui::Text("Measured omega: %.3f rad/s; theory: %.3f; error %.1f%%", measuredOmega, theoreticalOmegaForRadius, std::abs(measuredOmega - theoreticalOmegaForRadius) / std::max(0.001f, theoreticalOmegaForRadius) * 100.0f);
+                ImGui::Text("Average measured T: %.3f s", measuredPeriod);
+                if (coneRadiusRecorded && measuredPeriod > 0.0)
+                {
+                    const double radiusRatio = coneMeasuredDiameter / (2.0 * coneLength);
+                    const double theoryOmega = std::sqrt(kGravity / (coneLength * std::sqrt(1.0 - radiusRatio * radiusRatio)));
+                    const double measuredOmega = 2.0 * kPi / measuredPeriod;
+                    ImGui::Text("Omega measured: %.3f rad/s | theory from L,r: %.3f rad/s", measuredOmega, theoryOmega);
+                    ImGui::Text("Absolute error: %.3f rad/s | relative error: %.2f%%",
+                        std::abs(measuredOmega - theoryOmega), 100.0 * std::abs(measuredOmega - theoryOmega) / theoryOmega);
+                }
             }
-            ImGui::Text("Radius: %.3f m | Theoretical omega: %.3f rad/s", measuredRadius, theoreticalOmega);
-            ImGui::Text("Elapsed: %.2f s | drag to orbit, scroll to zoom", simulationTime);
+            else ImGui::Text("Record at least one full cycle for results.");
         }
         if (resetExperiment)
         {
             running = false; simulationTime = 0.0f; accumulator = 0.0f;
             manualCrossings.clear();
-            coneTrailCount = 0;
+            if (mode == 2) resetConeMeasurement();
             if (mode == 1) { cradleTrials.clear(); resetCradleSimulation(); }
         }
         ImGui::Checkbox("Enable shadow map", &enableShadows);
@@ -566,13 +628,20 @@ int runApplication()
                 }
             }
         }
-        if (mode == 2 && running && now - coneLastSample >= 0.04 && coneTrailCount < static_cast<int>(coneTrail.size()))
+        if (mode == 2 && running)
         {
-            const float cosineForTrail = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
-            const float trailRadius = coneLength * std::sqrt(1.0f - cosineForTrail * cosineForTrail);
-            coneTrail[coneTrailCount++] = {trailRadius * std::cos(coneSpeed * static_cast<float>(simulationTime)), 0.0f,
-                                           trailRadius * std::sin(coneSpeed * static_cast<float>(simulationTime))};
-            coneLastSample = now;
+            // Keep only the most recent third of a revolution, measured in simulation time.
+            const float trailDuration = static_cast<float>(2.0 * kPi / (3.0 * coneSpeed));
+            while (!coneTrail.empty() && simulationTime - coneTrail.front().first > trailDuration)
+                coneTrail.pop_front();
+            if (now - coneLastSample >= 0.02)
+            {
+                const float cosineForTrail = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
+                const float trailRadius = coneLength * std::sqrt(1.0f - cosineForTrail * cosineForTrail);
+                coneTrail.emplace_back(simulationTime, Vec3{trailRadius * std::cos(coneSpeed * simulationTime), 0.0f,
+                                                              trailRadius * std::sin(coneSpeed * simulationTime)});
+                coneLastSample = now;
+            }
         }
         std::vector<DrawItem> items = {
             {&cube, translate({0.0f, -0.12f, 0.0f}) * scale({6.0f, 0.12f, 4.5f}), {0.34f, 0.37f, 0.40f}}};
@@ -710,11 +779,19 @@ int runApplication()
             const Vec3 direction = normalize(bob - pivot);
             const float safeFrameWidth = 2.0f * (radius + bobRadius + 0.25f);
             addStand(items, cube, 0.0f, std::max(1.8f, safeFrameWidth), frameTop);
-            items.push_back({&cube, translate({0.0f, 0.22f, 0.0f}) * scale({1.25f, 0.035f, 1.25f}), {0.69f, 0.55f, 0.32f}});
+            items.push_back({&cube, translate({0.0f, 0.22f, 0.0f}) * scale({std::max(1.25f, 2.0f * (radius + 0.18f)), 0.035f, std::max(1.25f, 2.0f * (radius + 0.18f))}), {0.69f, 0.55f, 0.32f}});
             const Vec3 trailColor{0.92f, 0.32f, 0.12f};
-            for (int i = 1; i < coneTrailCount; ++i)
-                addBar(items, cube, coneTrail[i - 1] + Vec3{0.0f, 0.27f, 0.0f}, coneTrail[i] + Vec3{0.0f, 0.27f, 0.0f}, 0.008f, trailColor);
-            for (int ring = 1; ring <= 4; ++ring)
+            for (std::size_t i = 1; i < coneTrail.size(); ++i)
+                addBar(items, cube, coneTrail[i - 1].second + Vec3{0.0f, 0.27f, 0.0f},
+                    coneTrail[i].second + Vec3{0.0f, 0.27f, 0.0f}, 0.008f, trailColor);
+            if (coneReferenceSet)
+            {
+                const Vec3 reference{radius * std::cos(coneReferenceAngle), 0.27f,
+                                     radius * std::sin(coneReferenceAngle)};
+                const Vec3 markerColor{0.12f, 0.78f, 0.95f};
+                items.push_back({&sphere, translate(reference) * scale({0.014f, 0.014f, 0.014f}), markerColor});
+            }
+            for (int ring = 1; ring <= static_cast<int>((radius + 0.15f) / 0.22f); ++ring)
             {
                 const float r = ring * 0.22f;
                 for (int segment = 0; segment < 48; ++segment)
