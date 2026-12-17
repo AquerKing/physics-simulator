@@ -253,7 +253,7 @@ int runApplication()
     const Vec3 lightPosition = lightDirection * -10.0f;
     const Mat4 lightSpace = orthographic(-8.0f, 8.0f, -5.0f, 7.0f, 1.0f, 25.0f) * lookAt(lightPosition, {0.0f, 1.2f, 0.0f}, {0.0f, 1.0f, 0.0f});
     bool enableShadows = true;
-    bool showDemoWindow = false;
+    float panelScale = 1.20f;
     ImVec4 clearColor(0.24f, 0.52f, 0.82f, 1.0f);
 
     glad_glEnable(GL_DEPTH_TEST);
@@ -316,9 +316,10 @@ int runApplication()
         }
         camera.update(window, io, !draggingCradle);
 
-        if (showDemoWindow)
-            ImGui::ShowDemoWindow(&showDemoWindow);
+        ImGui::SetNextWindowSize({510.0f, 660.0f}, ImGuiCond_FirstUseEver);
         ImGui::Begin("Pendulum Laboratory");
+        ImGui::SetWindowFontScale(panelScale);
+        ImGui::SliderFloat("Panel scale", &panelScale, 1.0f, 1.7f, "%.1fx");
         const char* modes[] = {"Simple pendulum", "Newton's cradle", "Conical pendulum"};
         if (ImGui::Combo("Experiment", &mode, modes, 3))
         {
@@ -343,8 +344,6 @@ int runApplication()
             resetExperiment |= ImGui::SliderFloat("Release angle (deg)", &singleAngle, 2.0f, 15.0f, "%.1f");
             ImGui::SliderFloat("Bob mass (kg)", &pendulum.mass, 0.05f, 0.5f, "%.2f");
             const double theoreticalPeriod = 2.0 * kPi * std::sqrt(pendulum.length / kGravity);
-            ImGui::Text("Theoretical T: %.3f s", theoreticalPeriod);
-            ImGui::Text("Reference g: %.3f m/s^2", static_cast<double>(kGravity));
             if (ImGui::Button(running ? "Stop" : "Release"))
             {
                 running = !running;
@@ -368,7 +367,11 @@ int runApplication()
             }
             const auto& crossings = manualCrossings;
             ImGui::Text("Lowest-point records: %d", static_cast<int>(crossings.size()));
-            ImGui::TextWrapped("Record each lowest-point pass. At least 11 passes are needed for 5 complete cycles; more records keep updating the result.");
+            if (crossings.size() <= 10)
+                ImGui::TextDisabled("Record 11 or more lowest-point passes to calculate results.");
+            ImGui::SeparatorText("Results");
+            ImGui::Text("Theoretical period     %.3f s", theoreticalPeriod);
+            ImGui::Text("Standard gravity       %.3f m/s^2", static_cast<double>(kGravity));
             if (crossings.size() > 10)
             {
                 // Two lowest-point passes make one full cycle. Use the last pass
@@ -378,9 +381,9 @@ int runApplication()
                 if (measuredPeriod > 0.0)
                 {
                     const double measuredGravity = 4.0 * kPi * kPi * pendulum.length / (measuredPeriod * measuredPeriod);
-                    ImGui::Text("Measured T: %.3f s (%d complete cycles)", measuredPeriod, static_cast<int>(completeCycles));
-                    ImGui::Text("Measured g: %.3f m/s^2", measuredGravity);
-                    ImGui::Text("Absolute error |g - g_ref|: %.3f m/s^2", std::abs(measuredGravity - kGravity));
+                    ImGui::Text("Measured period        %.3f s (%d cycles)", measuredPeriod, static_cast<int>(completeCycles));
+                    ImGui::Text("Measured gravity       %.3f m/s^2", measuredGravity);
+                    ImGui::TextColored({0.45f, 0.88f, 0.97f, 1.0f}, "Absolute error         %.3f m/s^2", std::abs(measuredGravity - kGravity));
                 }
             }
         }
@@ -415,7 +418,7 @@ int runApplication()
                 cradleTrials.clear();
                 resetCradleSimulation();
             }
-            ImGui::TextWrapped("Click a left ball and drag upward, or drag Release angle here. Drag empty space to rotate the view.");
+            ImGui::TextDisabled("Drag a left ball upward to set its release angle.");
             if (ImGui::Button(!cradleStarted ? "Release" : (running ? "Pause" : "Resume")))
             {
                 if (!cradleStarted)
@@ -475,7 +478,7 @@ int runApplication()
             }
             ImGui::Text("Ball readings saved: %d / %d", savedBallCount, selectedBalls);
             ImGui::SeparatorText("Step 2: Complete this trial");
-            ImGui::TextWrapped("One completed trial contains one release and the saved ruler reading for every outgoing ball.");
+
             const bool recordDisabled = !cradleStarted || cradleTrialRecorded || !allHeightsEntered;
             if (recordDisabled) ImGui::BeginDisabled();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.38f, 0.56f, 1.0f));
@@ -497,7 +500,7 @@ int runApplication()
             ImGui::PopStyleColor();
             if (recordDisabled) ImGui::EndDisabled();
             ImGui::Text("Completed trials: %d / 3 minimum", static_cast<int>(cradleTrials.size()));
-            ImGui::TextWrapped("To measure again, choose Reset simulation, then release the balls. Previous trials are kept.");
+
             if (cradleTrials.size() >= 3)
             {
                 ImGui::SeparatorText("Results after 3+ trials");
@@ -516,11 +519,22 @@ int runApplication()
                     ImGui::Text("Ball %d: h = %.3f m, output speed = %.3f m/s",
                         5 - latestTrial.count + index + 1, latestTrial.outputHeights[index], latest.outputSpeeds[index]);
                 ImGui::Text("Latest trial momentum: %.4f -> %.4f kg m/s", latest.momentumBefore, latest.momentumAfter);
-                ImGui::Text("Latest trial: momentum deviation %.2f%%, energy loss %.2f%%",
-                    latest.momentumDeviationPercent, latest.energyLossPercent);
-                ImGui::Text("Average across %d trials: momentum deviation %.2f%%, energy loss %.2f%%",
-                    static_cast<int>(cradleTrials.size()), totalMomentumDeviation / cradleTrials.size(),
-                    totalEnergyLoss / cradleTrials.size());
+                if (ImGui::BeginTable("cradleResults", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg))
+                {
+                    ImGui::TableSetupColumn("Metric", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+                    ImGui::TableSetupColumn("Latest", ImGuiTableColumnFlags_WidthStretch);
+                    ImGui::TableSetupColumn("Average", ImGuiTableColumnFlags_WidthStretch);
+                    ImGui::TableHeadersRow();
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn(); ImGui::TextWrapped("Momentum deviation");
+                    ImGui::TableNextColumn(); ImGui::Text("%.2f%%", latest.momentumDeviationPercent);
+                    ImGui::TableNextColumn(); ImGui::Text("%.2f%%", totalMomentumDeviation / cradleTrials.size());
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn(); ImGui::Text("Energy loss");
+                    ImGui::TableNextColumn(); ImGui::Text("%.2f%%", latest.energyLossPercent);
+                    ImGui::TableNextColumn(); ImGui::Text("%.2f%%", totalEnergyLoss / cradleTrials.size());
+                    ImGui::EndTable();
+                }
             }
         }
         else
@@ -554,11 +568,11 @@ int runApplication()
                 coneLastCrossing = 0.0;
             }
             ImGui::EndDisabled();
-            if (coneReferenceSet) ImGui::Text("Reference point marked on the sand tray.");
+
             const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
             const float displayedRadius = coneLength * std::sqrt(1.0f - cosine * cosine);
             ImGui::Text("Sand tray rings: 0.22 m per division | displayed radius: %.3f m", displayedRadius);
-            ImGui::TextWrapped("Measure the trail diameter using the rings, or use the displayed radius. Confirm the reading before calculating.");
+            ImGui::TextDisabled("Enter a diameter from the rings, or use the displayed radius.");
             ImGui::SliderFloat("Measured diameter (m)", &coneMeasuredDiameter, 0.0f, 2.0f * coneLength, "%.3f");
             if (ImGui::IsItemEdited()) coneRadiusRecorded = false;
             if (ImGui::Button("Use displayed radius")) { coneMeasuredDiameter = 2.0f * displayedRadius; coneRadiusRecorded = false; }
@@ -568,7 +582,7 @@ int runApplication()
             if (coneRadiusRecorded) ImGui::Text("Recorded radius: %.3f m", coneMeasuredDiameter * 0.5f);
             else ImGui::Text("Enter a diameter between 0 and %.2f m, then save the reading.", 2.0f * coneLength);
             ImGui::Separator();
-            ImGui::TextWrapped("Pause to mark the bob position on the sand tray. Resume, then click Start timing at the mark; click Record one cycle on each subsequent pass.");
+            ImGui::TextDisabled("At the reference point: start timing, then record each pass.");
             const bool canTime = running && displayedRadius > 0.001f;
             ImGui::BeginDisabled(!canTime);
             if (ImGui::Button(coneTiming ? "Record one cycle" : "Start timing"))
@@ -586,15 +600,20 @@ int runApplication()
             if (!conePeriods.empty())
             {
                 const double measuredPeriod = std::accumulate(conePeriods.begin(), conePeriods.end(), 0.0) / conePeriods.size();
-                ImGui::Text("Average measured T: %.3f s", measuredPeriod);
+                ImGui::SeparatorText("Results");
+                if (coneRadiusRecorded) ImGui::Text("Measured radius          %.3f m", coneMeasuredDiameter * 0.5f);
+                else ImGui::TextDisabled("Save a radius reading to calculate angular speed.");
+                ImGui::Text("Average period           %.3f s (%d cycles)", measuredPeriod, static_cast<int>(conePeriods.size()));
                 if (coneRadiusRecorded && measuredPeriod > 0.0)
                 {
                     const double radiusRatio = coneMeasuredDiameter / (2.0 * coneLength);
                     const double theoryOmega = std::sqrt(kGravity / (coneLength * std::sqrt(1.0 - radiusRatio * radiusRatio)));
                     const double measuredOmega = 2.0 * kPi / measuredPeriod;
-                    ImGui::Text("Omega measured: %.3f rad/s | theory from L,r: %.3f rad/s", measuredOmega, theoryOmega);
-                    ImGui::Text("Absolute error: %.3f rad/s | relative error: %.2f%%",
-                        std::abs(measuredOmega - theoryOmega), 100.0 * std::abs(measuredOmega - theoryOmega) / theoryOmega);
+                    ImGui::Text("Measured angular speed   %.3f rad/s", measuredOmega);
+                    ImGui::Text("Theoretical speed (L,r)  %.3f rad/s", theoryOmega);
+                    ImGui::TextColored({0.45f, 0.88f, 0.97f, 1.0f}, "Absolute error           %.3f rad/s", std::abs(measuredOmega - theoryOmega));
+                    ImGui::TextColored({0.45f, 0.88f, 0.97f, 1.0f}, "Relative error           %.2f%%",
+                        100.0 * std::abs(measuredOmega - theoryOmega) / theoryOmega);
                 }
             }
             else ImGui::Text("Record at least one full cycle for results.");
@@ -606,10 +625,6 @@ int runApplication()
             if (mode == 2) resetConeMeasurement();
             if (mode == 1) { cradleTrials.clear(); resetCradleSimulation(); }
         }
-        ImGui::Checkbox("Enable shadow map", &enableShadows);
-        ImGui::Text("Drag to orbit, scroll to zoom");
-        ImGui::Checkbox("Show ImGui Demo", &showDemoWindow);
-        ImGui::Text("FPS %.1f", io.Framerate);
         ImGui::End();
 
         const double now = glfwGetTime();
@@ -748,7 +763,6 @@ int runApplication()
             }
             ImGui::PopStyleColor();
             if (saveDisabled) ImGui::EndDisabled();
-            ImGui::TextDisabled("Saves selected ball only");
             ImGui::End();
             const float guideY = rulerBottom + guideHeight;
             const ImVec2 guideStart = projectBall({-0.85f, guideY, 0.0f}, rulerViewProjection, io.DisplaySize);
