@@ -26,7 +26,7 @@ struct Camera
 
     Mat4 view() const { return lookAt(position(), target, {0.0f, 1.0f, 0.0f}); }
 
-    void update(GLFWwindow* window, const ImGuiIO& io)
+    void update(GLFWwindow* window, const ImGuiIO& io, bool orbitEnabled = true)
     {
         double mouseX = 0.0;
         double mouseY = 0.0;
@@ -43,7 +43,7 @@ struct Camera
         lastX = mouseX;
         lastY = mouseY;
 
-        if (!io.WantCaptureMouse && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
+        if (orbitEnabled && !io.WantCaptureMouse && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
         {
             yaw += deltaX * 0.008f;
             pitch = std::clamp(pitch + deltaY * 0.008f, -1.35f, 1.35f);

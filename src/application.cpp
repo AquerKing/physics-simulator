@@ -16,6 +16,16 @@ namespace physics_simulator {
 namespace {
 void glfwErrorCallback(int error, const char* description) { std::fprintf(stderr, "GLFW Error %d: %s\n", error, description); }
 void scrollCallback(GLFWwindow* window, double, double yOffset) { auto* camera=static_cast<Camera*>(glfwGetWindowUserPointer(window)); if(camera) camera->scroll(static_cast<float>(yOffset)); }
+// Project the prepared ball centers into ImGui window coordinates for mouse picking.
+ImVec2 projectBall(const Vec3& point, const Mat4& viewProjection, const ImVec2& display)
+{
+    const float* m = viewProjection.value;
+    const float x = m[0] * point.x + m[4] * point.y + m[8] * point.z + m[12];
+    const float y = m[1] * point.x + m[5] * point.y + m[9] * point.z + m[13];
+    const float w = m[3] * point.x + m[7] * point.y + m[11] * point.z + m[15];
+    if (w <= 0.0f) return {-10000.0f, -10000.0f};
+    return {display.x * (x / w + 1.0f) * 0.5f, display.y * (1.0f - y / w) * 0.5f};
+}
 }
 int runApplication()
 {
@@ -162,16 +172,33 @@ int runApplication()
     bool running = false;
     int mode = 0;
     std::vector<double> manualCrossings;
-    std::vector<float> cradleHeights;
+    std::vector<CradleTrial> cradleTrials;
     std::array<Vec3, 256> coneTrail{};
     int coneTrailCount = 0;
     double coneRunStart = 0.0;
     double coneLastSample = 0.0;
     std::vector<double> conePeriods;
     bool draggingCradle = false;
+    bool cradleStarted = false;
+    bool cradleTrialRecorded = false;
     int selectedBalls = 1;
-    float cradlePullAngle = 0.0f;
-    float recordedLiftHeight = 0.0f;
+    std::array<float, 3> measuredCradleHeights{};
+    float cradleInputHeight = 0.0f;
+    float cradleDragStartY = 0.0f;
+    float cradleDragStartAngle = 0.0f;
+    auto resetCradleSimulation = [&]() {
+        running = false;
+        cradleStarted = false;
+        draggingCradle = false;
+        cradleTrialRecorded = false;
+        simulationTime = 0.0f;
+        accumulator = 0.0f;
+        newton.raisedCount = selectedBalls;
+        newton.reset();
+        cradleInputHeight = 0.0f;
+        measuredCradleHeights.fill(0.0f);
+    };
+    resetCradleSimulation();
     Camera camera;
     camera.target = {0.0f, 1.5f, 0.0f};
     glfwSetWindowUserPointer(window, &camera);
@@ -215,7 +242,55 @@ int runApplication()
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        camera.update(window, io);
+        if (mode == 1 && !cradleStarted && !io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            const Mat4 projection = perspective(45.0f * kDegrees, io.DisplaySize.x / std::max(1.0f, io.DisplaySize.y), 0.05f, 40.0f);
+            const Mat4 viewProjection = projection * camera.view();
+            float nearestDistanceSquared = 24.0f * 24.0f;
+            int hit = -1;
+            for (int index = 0; index < 3; ++index)
+            {
+                const Vec3 pivot{(index - 2) * 0.215f, 2.545f, 0.0f};
+                const Vec3 ball = pivot + Vec3{std::sin(newton.angle[index]), -std::cos(newton.angle[index]), 0.0f};
+                const ImVec2 position = projectBall(ball, viewProjection, io.DisplaySize);
+                const float dx = io.MousePos.x - position.x;
+                const float dy = io.MousePos.y - position.y;
+                const float distanceSquared = dx * dx + dy * dy;
+                if (distanceSquared < nearestDistanceSquared)
+                {
+                    nearestDistanceSquared = distanceSquared;
+                    hit = index;
+                }
+            }
+            if (hit >= 0)
+            {
+                if (selectedBalls != hit + 1)
+                {
+                    selectedBalls = hit + 1;
+                    cradleTrials.clear();
+                    resetCradleSimulation();
+                }
+                draggingCradle = true;
+                cradleDragStartY = io.MousePos.y;
+                cradleDragStartAngle = newton.releaseAngle;
+            }
+        }
+        if (draggingCradle)
+        {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                const float angle = std::clamp(cradleDragStartAngle + (cradleDragStartY - io.MousePos.y) * 0.35f, 5.0f, 89.5f);
+                if (angle != newton.releaseAngle)
+                {
+                    newton.releaseAngle = angle;
+                    cradleTrials.clear();
+                    resetCradleSimulation();
+                    draggingCradle = true;
+                }
+            }
+            else draggingCradle = false;
+        }
+        camera.update(window, io, !draggingCradle);
 
         if (showDemoWindow)
             ImGui::ShowDemoWindow(&showDemoWindow);
@@ -226,9 +301,9 @@ int runApplication()
             simulationTime = 0.0f;
             accumulator = 0.0f;
             running = false;
-            newton.reset();
+            resetCradleSimulation();
             manualCrossings.clear();
-            cradleHeights.clear();
+            cradleTrials.clear();
             conePeriods.clear();
             coneTrailCount = 0;
         }
@@ -283,60 +358,127 @@ int runApplication()
         }
         else if (mode == 1)
         {
-            resetExperiment |= ImGui::SliderInt("Selected left balls", &selectedBalls, 1, 3);
             constexpr float maxCradleAngle = 89.5f;
-            resetExperiment |= ImGui::SliderFloat("Pull angle (deg)", &cradlePullAngle, 0.0f, maxCradleAngle, "%.1f");
-            resetExperiment |= ImGui::SliderFloat("Release angle (deg)", &newton.releaseAngle, 10.0f, maxCradleAngle, "%.1f");
+            bool parametersChanged = false;
+            ImGui::BeginDisabled(cradleStarted);
+            ImGui::Text("Select the left balls:");
+            for (int count = 1; count <= 3; ++count)
+            {
+                if (count > 1) ImGui::SameLine();
+                char label[20];
+                std::snprintf(label, sizeof(label), "%d ball%s", count, count == 1 ? "" : "s");
+                if (ImGui::RadioButton(label, selectedBalls == count))
+                {
+                    selectedBalls = count;
+                    parametersChanged = true;
+                }
+            }
+            parametersChanged |= ImGui::DragFloat("Release angle (deg)", &newton.releaseAngle, 0.25f, 5.0f, maxCradleAngle, "%.1f");
+            newton.releaseAngle = std::clamp(newton.releaseAngle, 5.0f, maxCradleAngle);
             for (int index = 0; index < 5; ++index)
             {
                 char label[32];
                 std::snprintf(label, sizeof(label), "Ball %d mass (kg)", index + 1);
-                ImGui::SliderFloat(label, &newton.mass[index], 0.05f, 0.5f, "%.2f");
+                parametersChanged |= ImGui::SliderFloat(label, &newton.mass[index], 0.05f, 0.5f, "%.2f");
             }
-            ImGui::Text("Use Pull angle or drag the selected balls in the viewport (max %.1f deg).", maxCradleAngle);
-            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left) && !io.WantCaptureMouse)
+            ImGui::EndDisabled();
+            if (parametersChanged)
             {
-                draggingCradle = true;
-                const ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
-                cradlePullAngle = std::clamp(std::abs(delta.y) * 0.35f, 0.0f, 90.0f);
+                cradleTrials.clear();
+                resetCradleSimulation();
             }
-            if (draggingCradle && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+            ImGui::TextWrapped("Click a left ball and drag upward, or drag Release angle here. Drag empty space to rotate the view.");
+            if (ImGui::Button(!cradleStarted ? "Release" : (running ? "Pause" : "Resume")))
             {
-                newton.raisedCount = selectedBalls;
-                newton.releaseAngle = std::clamp(cradlePullAngle, 0.0f, maxCradleAngle);
-                newton.reset(); draggingCradle = false;
-            }
-            if (ImGui::Button(running ? "Pause" : "Release cradle"))
-            {
-                if (!running)
+                if (!cradleStarted)
                 {
+                    // Only the selected balls may be raised before release.
                     bool othersStill = true;
-                    for (int i = selectedBalls; i < 5; ++i) othersStill &= std::abs(newton.velocity[i]) < 0.02f && std::abs(newton.angle[i]) < 0.03f;
-                    if (othersStill)
+                    for (int index = selectedBalls; index < 5; ++index)
+                        othersStill &= std::abs(newton.angle[index]) < 0.001f && std::abs(newton.velocity[index]) < 0.001f;
+                    if (othersStill && newton.releaseAngle > 0.0f)
                     {
                         newton.raisedCount = selectedBalls;
-                        newton.releaseAngle = std::clamp(cradlePullAngle > 0.0f ? cradlePullAngle : newton.releaseAngle, 0.0f, maxCradleAngle);
-                        newton.reset(); running = true; cradleHeights.clear();
+                        newton.reset();
+                        cradleInputHeight = 1.0f - std::cos(newton.releaseAngle * kDegrees);
+                        measuredCradleHeights.fill(0.0f);
+                        cradleTrialRecorded = false;
+                        accumulator = 0.0f;
+                        simulationTime = 0.0f;
+                        cradleStarted = true;
+                        running = true;
                     }
-                    else ImGui::TextWrapped("Wait for the other balls to stop before releasing.");
                 }
-                else running = false;
+                else running = !running;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Record height"))
+            if (ImGui::Button("Reset simulation##cradle"))
+                resetCradleSimulation();
+            ImGui::SameLine();
+            if (ImGui::Button("Reset parameters##cradle"))
             {
-                recordedLiftHeight = 1.0f - std::cos(std::abs(newton.angle[4]));
-                cradleHeights.push_back(recordedLiftHeight);
+                selectedBalls = 1;
+                newton = NewtonState{};
+                cradleTrials.clear();
+                resetCradleSimulation();
             }
-            ImGui::Text("Rightmost ball lift: %.3f m; trials: %d / 3", recordedLiftHeight, static_cast<int>(cradleHeights.size()));
-            if (!cradleHeights.empty())
+            const int firstOutput = 5 - selectedBalls;
+            const float inputHeight = cradleStarted ? cradleInputHeight : 1.0f - std::cos(newton.releaseAngle * kDegrees);
+            ImGui::Text("Pull height: %.3f m | impact speed: %.3f m/s", inputHeight,
+                        std::sqrt(2.0f * kGravity * inputHeight));
+            ImGui::TextWrapped("At the highest right swing, pause, read height from the ruler (0.1 m/tick), enter it below, then record.");
+            ImGui::BeginDisabled(!cradleStarted || cradleTrialRecorded);
+            bool allHeightsEntered = true;
+            for (int index = 0; index < selectedBalls; ++index)
             {
-                const float avgHeight = std::accumulate(cradleHeights.begin(), cradleHeights.end(), 0.0f) / cradleHeights.size();
-                const float pBefore = newton.mass[0] * std::sqrt(2.0f * kGravity * (1.0f - std::cos(newton.releaseAngle * kDegrees)));
-                const float pAfter = newton.mass[4] * std::sqrt(2.0f * kGravity * avgHeight);
-                const float momentumError = pBefore > 1e-5f ? std::abs(pAfter - pBefore) / pBefore * 100.0f : 0.0f;
-                const float kineticLoss = pBefore > 1e-5f ? std::clamp(1.0f - (pAfter * pAfter / (2.0f * newton.mass[4])) / (pBefore * pBefore / (2.0f * newton.mass[0])), 0.0f, 1.0f) * 100.0f : 0.0f;
-                ImGui::Text("Momentum deviation: %.1f%%; kinetic energy loss: %.1f%%", momentumError, kineticLoss);
+                char label[36];
+                std::snprintf(label, sizeof(label), "Ball %d height (m)", firstOutput + index + 1);
+                ImGui::DragFloat(label, &measuredCradleHeights[index], 0.001f, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                allHeightsEntered &= measuredCradleHeights[index] > 0.0f;
+            }
+            ImGui::EndDisabled();
+            const bool recordDisabled = !cradleStarted || cradleTrialRecorded || !allHeightsEntered;
+            if (recordDisabled) ImGui::BeginDisabled();
+            if (ImGui::Button("Record height##cradle") && !recordDisabled)
+            {
+                CradleTrial trial;
+                trial.count = selectedBalls;
+                trial.inputHeight = cradleInputHeight;
+                for (int index = 0; index < selectedBalls; ++index)
+                {
+                    trial.inputMasses[index] = newton.mass[index];
+                    const int outputIndex = firstOutput + index;
+                    trial.outputHeights[index] = measuredCradleHeights[index];
+                    trial.outputMasses[index] = newton.mass[outputIndex];
+                }
+                cradleTrials.push_back(trial);
+                cradleTrialRecorded = true;
+            }
+            if (recordDisabled) ImGui::EndDisabled();
+            ImGui::Text("Recorded trials: %d / 3 minimum (reset simulation for another trial)", static_cast<int>(cradleTrials.size()));
+            if (!cradleTrials.empty())
+            {
+                const CradleTrial& trial = cradleTrials.back();
+                const CradleResults result = calculateCradleResults(trial);
+                for (int index = 0; index < trial.count; ++index)
+                    ImGui::Text("Ball %d: h = %.3f m, outgoing v = %.3f m/s", 5 - trial.count + index + 1,
+                                trial.outputHeights[index], result.outputSpeeds[index]);
+                ImGui::Text("Momentum before / after: %.4f / %.4f kg m/s", result.momentumBefore, result.momentumAfter);
+                ImGui::Text("Momentum deviation: %.2f%%", result.momentumDeviationPercent);
+                ImGui::Text("Kinetic energy loss: %.2f%%", result.energyLossPercent);
+                if (cradleTrials.size() >= 3)
+                {
+                    float totalMomentumDeviation = 0.0f;
+                    float totalEnergyLoss = 0.0f;
+                    for (const CradleTrial& recorded : cradleTrials)
+                    {
+                        const CradleResults measured = calculateCradleResults(recorded);
+                        totalMomentumDeviation += measured.momentumDeviationPercent;
+                        totalEnergyLoss += measured.energyLossPercent;
+                    }
+                    ImGui::Text("Trial average: momentum %.2f%%, energy loss %.2f%%",
+                                totalMomentumDeviation / cradleTrials.size(), totalEnergyLoss / cradleTrials.size());
+                }
             }
         }
         else
@@ -379,7 +521,8 @@ int runApplication()
         {
             running = false; simulationTime = 0.0f; accumulator = 0.0f;
             manualCrossings.clear();
-            coneTrailCount = 0; cradleHeights.clear(); newton.reset();
+            coneTrailCount = 0;
+            if (mode == 1) { cradleTrials.clear(); resetCradleSimulation(); }
         }
         ImGui::Checkbox("Enable shadow map", &enableShadows);
         ImGui::Text("Drag to orbit, scroll to zoom");
@@ -455,6 +598,28 @@ int runApplication()
                 items.push_back({&hinge, translate(pivot) * scale({hingeRadius, hingeRadius, hingeRadius}), steel});
                 const Vec3 ballColor = index < selectedBalls ? Vec3{0.95f, 0.48f, 0.16f} : steel;
                 items.push_back({&sphere, translate(bob) * scale({ballRadius, ballRadius, ballRadius}), ballColor});
+            }
+            // The zero mark is the center of a hanging ball; each tick is 0.1 m.
+            const float rulerBottom = frameTop - frameBeamHalfThickness - 1.0f;
+            const Vec3 rulerColor{0.94f, 0.81f, 0.27f};
+            constexpr float rulerX = 1.86f; // Outside the right support and ball sweep.
+            addBar(items, cube, {rulerX, rulerBottom, 0.0f}, {rulerX, rulerBottom + 1.0f, 0.0f}, 0.006f, rulerColor);
+            for (int tick = 0; tick <= 10; ++tick)
+            {
+                const float y = rulerBottom + tick * 0.1f;
+                const float tickLength = tick % 5 == 0 ? 0.14f : 0.065f;
+                addBar(items, cube, {rulerX, y, 0.0f}, {rulerX + tickLength, y, 0.0f}, 0.005f, rulerColor);
+            }
+            const Mat4 rulerViewProjection = perspective(45.0f * kDegrees,
+                io.DisplaySize.x / std::max(1.0f, io.DisplaySize.y), 0.05f, 40.0f) * camera.view();
+            for (int tick : {0, 5, 10})
+            {
+                const Vec3 mark{rulerX + 0.15f, rulerBottom + tick * 0.1f, 0.0f};
+                const ImVec2 labelPosition = projectBall(mark, rulerViewProjection, io.DisplaySize);
+                char label[16];
+                std::snprintf(label, sizeof(label), "%.1f m", tick * 0.1f);
+                ImGui::GetForegroundDrawList()->AddText({labelPosition.x + 4.0f, labelPosition.y - 7.0f},
+                    IM_COL32(255, 222, 115, 255), label);
             }
         }
         else
