@@ -435,7 +435,9 @@ int runApplication()
             const float inputHeight = cradleStarted ? cradleInputHeight : 1.0f - std::cos(newton.releaseAngle * kDegrees);
             ImGui::Text("Pull height: %.3f m | impact speed: %.3f m/s", inputHeight,
                         std::sqrt(2.0f * kGravity * inputHeight));
-            ImGui::TextWrapped("Pause near the highest swing; use the slider beside the ruler to align its guide with the ball center. Select each outgoing ball and save its reading.");
+            ImGui::SeparatorText("Step 1: Measure outgoing balls");
+            ImGui::TextWrapped("Pause near the highest swing. For each outgoing ball, align the ruler guide with its center and save that ball's reading beside the ruler.");
+            int savedBallCount = 0;
             bool allHeightsEntered = true;
             for (int index = 0; index < selectedBalls; ++index)
             {
@@ -446,11 +448,16 @@ int runApplication()
                     ImGui::SameLine();
                     ImGui::Text("%.3f m", measuredCradleHeights[index]);
                 }
+                savedBallCount += cradleHeightSet[index] ? 1 : 0;
                 allHeightsEntered &= cradleHeightSet[index] && measuredCradleHeights[index] > 0.0f;
             }
+            ImGui::Text("Ball readings saved: %d / %d", savedBallCount, selectedBalls);
+            ImGui::SeparatorText("Step 2: Complete this trial");
+            ImGui::TextWrapped("One completed trial contains one release and the saved ruler reading for every outgoing ball.");
             const bool recordDisabled = !cradleStarted || cradleTrialRecorded || !allHeightsEntered;
             if (recordDisabled) ImGui::BeginDisabled();
-            if (ImGui::Button("Record height##cradle") && !recordDisabled)
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.38f, 0.56f, 1.0f));
+            if (ImGui::Button("Complete trial##cradle") && !recordDisabled)
             {
                 CradleTrial trial;
                 trial.count = selectedBalls;
@@ -465,31 +472,33 @@ int runApplication()
                 cradleTrials.push_back(trial);
                 cradleTrialRecorded = true;
             }
+            ImGui::PopStyleColor();
             if (recordDisabled) ImGui::EndDisabled();
-            ImGui::Text("Recorded trials: %d / 3 minimum (reset simulation for another trial)", static_cast<int>(cradleTrials.size()));
-            if (!cradleTrials.empty())
+            ImGui::Text("Completed trials: %d / 3 minimum", static_cast<int>(cradleTrials.size()));
+            ImGui::TextWrapped("To measure again, choose Reset simulation, then release the balls. Previous trials are kept.");
+            if (cradleTrials.size() >= 3)
             {
-                const CradleTrial& trial = cradleTrials.back();
-                const CradleResults result = calculateCradleResults(trial);
-                for (int index = 0; index < trial.count; ++index)
-                    ImGui::Text("Ball %d: h = %.3f m, outgoing v = %.3f m/s", 5 - trial.count + index + 1,
-                                trial.outputHeights[index], result.outputSpeeds[index]);
-                ImGui::Text("Momentum before / after: %.4f / %.4f kg m/s", result.momentumBefore, result.momentumAfter);
-                ImGui::Text("Momentum deviation: %.2f%%", result.momentumDeviationPercent);
-                ImGui::Text("Kinetic energy loss: %.2f%%", result.energyLossPercent);
-                if (cradleTrials.size() >= 3)
+                ImGui::SeparatorText("Results after 3+ trials");
+                float totalMomentumDeviation = 0.0f;
+                float totalEnergyLoss = 0.0f;
+                for (const CradleTrial& trial : cradleTrials)
                 {
-                    float totalMomentumDeviation = 0.0f;
-                    float totalEnergyLoss = 0.0f;
-                    for (const CradleTrial& recorded : cradleTrials)
-                    {
-                        const CradleResults measured = calculateCradleResults(recorded);
-                        totalMomentumDeviation += measured.momentumDeviationPercent;
-                        totalEnergyLoss += measured.energyLossPercent;
-                    }
-                    ImGui::Text("Trial average: momentum %.2f%%, energy loss %.2f%%",
-                                totalMomentumDeviation / cradleTrials.size(), totalEnergyLoss / cradleTrials.size());
+                    const CradleResults result = calculateCradleResults(trial);
+                    totalMomentumDeviation += result.momentumDeviationPercent;
+                    totalEnergyLoss += result.energyLossPercent;
                 }
+                const CradleTrial& latestTrial = cradleTrials.back();
+                const CradleResults latest = calculateCradleResults(latestTrial);
+                ImGui::Text("Latest trial input speed: %.3f m/s", latest.inputSpeed);
+                for (int index = 0; index < latestTrial.count; ++index)
+                    ImGui::Text("Ball %d: h = %.3f m, output speed = %.3f m/s",
+                        5 - latestTrial.count + index + 1, latestTrial.outputHeights[index], latest.outputSpeeds[index]);
+                ImGui::Text("Latest trial momentum: %.4f -> %.4f kg m/s", latest.momentumBefore, latest.momentumAfter);
+                ImGui::Text("Latest trial: momentum deviation %.2f%%, energy loss %.2f%%",
+                    latest.momentumDeviationPercent, latest.energyLossPercent);
+                ImGui::Text("Average across %d trials: momentum deviation %.2f%%, energy loss %.2f%%",
+                    static_cast<int>(cradleTrials.size()), totalMomentumDeviation / cradleTrials.size(),
+                    totalEnergyLoss / cradleTrials.size());
             }
         }
         else
@@ -662,12 +671,15 @@ int runApplication()
             }
             const bool saveDisabled = !cradleStarted || cradleTrialRecorded || guideOutputSlot < 0 || guideHeight <= 0.0f;
             if (saveDisabled) ImGui::BeginDisabled();
-            if (ImGui::Button("Save reading") && !saveDisabled)
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.42f, 0.30f, 1.0f));
+            if (ImGui::Button("Save ball reading") && !saveDisabled)
             {
                 measuredCradleHeights[guideOutputSlot] = guideHeight;
                 cradleHeightSet[guideOutputSlot] = true;
             }
+            ImGui::PopStyleColor();
             if (saveDisabled) ImGui::EndDisabled();
+            ImGui::TextDisabled("Saves selected ball only");
             ImGui::End();
             const float guideY = rulerBottom + guideHeight;
             const ImVec2 guideStart = projectBall({-0.85f, guideY, 0.0f}, rulerViewProjection, io.DisplaySize);
