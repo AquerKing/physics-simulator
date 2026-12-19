@@ -1044,7 +1044,7 @@ int runApplication()
                 glad_glUseProgram(trailProgram);
                 glad_glUniformMatrix4fv(trailProjectionLocation, 1, GL_FALSE, projection.value);
                 glad_glUniformMatrix4fv(trailViewLocation, 1, GL_FALSE, view.value);
-                glad_glUniform3f(trailColorLocation, 0.92f, 0.32f, 0.12f);
+                glad_glUniform3f(trailColorLocation, 1.0f, 0.88f, 0.08f);
                 glad_glBindVertexArray(coneTrailVao);
                 glad_glLineWidth(2.0f);
                 glad_glDrawArrays(GL_LINE_STRIP, static_cast<GLint>(firstTrailPoint),
