@@ -874,23 +874,31 @@ int runApplication()
             }
             const Mat4 rulerViewProjection = perspective(45.0f * kDegrees,
                 io.DisplaySize.x / std::max(1.0f, io.DisplaySize.y), 0.05f, 40.0f) * camera.view();
-            for (int tick : {0, 5, 10})
-            {
-                const Vec3 mark{rulerX + 0.15f, rulerBottom + tick * 0.1f, 0.0f};
-                const ImVec2 labelPosition = projectBall(mark, rulerViewProjection, io.DisplaySize);
-                char label[16];
-                std::snprintf(label, sizeof(label), "%.1f m", tick * 0.1f);
-                ImGui::GetForegroundDrawList()->AddText({labelPosition.x + 4.0f, labelPosition.y - 7.0f},
-                    IM_COL32(255, 222, 115, 255), label);
-            }
-            // A single ruler slider remains available throughout the experiment.
-            // Selecting a ball loads its last saved reading without changing the guide.
             const ImVec2 rulerTopScreen = projectBall({rulerX, rulerBottom + 1.0f, 0.0f}, rulerViewProjection, io.DisplaySize);
             const ImVec2 rulerBottomScreen = projectBall({rulerX, rulerBottom, 0.0f}, rulerViewProjection, io.DisplaySize);
+            // A single ruler slider remains available throughout the experiment.
+            // Selecting a ball loads its last saved reading without changing the guide.
             const float sliderHeight = std::clamp(rulerBottomScreen.y - rulerTopScreen.y, 100.0f, 300.0f);
+            constexpr float guidePanelWidth = 145.0f;
+            constexpr float tickLabelWidth = 42.0f;
+            constexpr float rulerUiGap = 6.0f;
+            const float rulerRight = std::max(rulerTopScreen.x, rulerBottomScreen.x);
+            const float rulerUiWidth = 8.0f + tickLabelWidth + rulerUiGap + guidePanelWidth * panelScale;
+            const float rulerUiLeft = std::clamp(rulerRight + 8.0f, 0.0f,
+                std::max(0.0f, io.DisplaySize.x - rulerUiWidth));
+            const float tickLabelX = rulerUiLeft + 8.0f;
             const ImVec2 guideWindowPosition{
-                std::clamp(rulerTopScreen.x + 22.0f, 0.0f, std::max(0.0f, io.DisplaySize.x - 115.0f)),
+                tickLabelX + tickLabelWidth + rulerUiGap,
                 std::clamp(rulerTopScreen.y - 8.0f, 0.0f, std::max(0.0f, io.DisplaySize.y - sliderHeight - 130.0f))};
+            for (int tick : {0, 5, 10})
+            {
+                const Vec3 mark{rulerX, rulerBottom + tick * 0.1f, 0.0f};
+                const ImVec2 tickPosition = projectBall(mark, rulerViewProjection, io.DisplaySize);
+                char label[16];
+                std::snprintf(label, sizeof(label), "%.1f m", tick * 0.1f);
+                ImGui::GetBackgroundDrawList()->AddText({tickLabelX, tickPosition.y - 7.0f},
+                    IM_COL32(255, 222, 115, 255), label);
+            }
             ImGui::SetNextWindowPos(guideWindowPosition);
             ImGui::SetNextWindowBgAlpha(0.82f);
             const ImGuiWindowFlags guideFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -925,7 +933,7 @@ int runApplication()
             const float guideY = rulerBottom + guideHeight;
             const ImVec2 guideStart = projectBall({-0.85f, guideY, 0.0f}, rulerViewProjection, io.DisplaySize);
             const ImVec2 guideEnd = projectBall({rulerX, guideY, 0.0f}, rulerViewProjection, io.DisplaySize);
-            ImDrawList* guideDrawList = ImGui::GetForegroundDrawList();
+            ImDrawList* guideDrawList = ImGui::GetBackgroundDrawList();
             guideDrawList->AddLine(guideStart, guideEnd, IM_COL32(115, 234, 255, 210), 2.0f);
             guideDrawList->AddCircleFilled(guideEnd, 4.0f, IM_COL32(115, 234, 255, 255));
             if (guideOutputSlot >= 0 && guideOutputSlot < selectedBalls)
@@ -1038,7 +1046,7 @@ int runApplication()
             const Mat4 pendulumViewProjection = projection * view;
             const ImVec2 pivotScreen = projectBall(pivot, pendulumViewProjection, io.DisplaySize);
             const ImVec2 lowestScreen = projectBall(lowestPoint, pendulumViewProjection, io.DisplaySize);
-            ImDrawList* drawList = ImGui::GetForegroundDrawList();
+            ImDrawList* drawList = ImGui::GetBackgroundDrawList();
             const ImU32 markerColor = IM_COL32(255, 215, 92, 220);
             drawList->AddLine(pivotScreen, lowestScreen, markerColor, 2.0f);
             drawList->AddLine({lowestScreen.x - 8.0f, lowestScreen.y},
@@ -1054,7 +1062,7 @@ int runApplication()
                 coneViewProjection, io.DisplaySize);
             const ImVec2 lineEnd = projectBall({radial.x * trayRadius, 0.275f, radial.z * trayRadius},
                 coneViewProjection, io.DisplaySize);
-            ImGui::GetForegroundDrawList()->AddLine(lineStart, lineEnd,
+            ImGui::GetBackgroundDrawList()->AddLine(lineStart, lineEnd,
                 IM_COL32(75, 225, 255, 230), 2.0f);
         }
 
