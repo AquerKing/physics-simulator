@@ -367,16 +367,17 @@ int runApplication()
             }
             const auto& crossings = manualCrossings;
             ImGui::Text("Lowest-point records: %d", static_cast<int>(crossings.size()));
-            if (crossings.size() <= 10)
-                ImGui::TextDisabled("Record 11 or more lowest-point passes to calculate results.");
-            ImGui::SeparatorText("Results");
-            ImGui::Text("Theoretical period     %.3f s", theoreticalPeriod);
-            ImGui::Text("Standard gravity       %.3f m/s^2", static_cast<double>(kGravity));
-            if (crossings.size() > 10)
+            const size_t completeCycles = crossings.empty() ? 0 : (crossings.size() - 1) / 2;
+            if (completeCycles < 10)
+                ImGui::TextDisabled("Record %d more lowest-point passes to reach 10 complete cycles.",
+                    static_cast<int>(21 - crossings.size()));
+
+            else
             {
-                // Two lowest-point passes make one full cycle. Use the last pass
-                // with the same travel direction as the first recorded pass.
-                const size_t completeCycles = (crossings.size() - 1) / 2;
+                ImGui::SeparatorText("Results");
+                ImGui::Text("Theoretical period     %.3f s", theoreticalPeriod);
+                ImGui::Text("Standard gravity       %.3f m/s^2", static_cast<double>(kGravity));
+                // Two lowest-point passes make one full cycle; same-direction passes delimit full periods.
                 const double measuredPeriod = (crossings[completeCycles * 2] - crossings[0]) / completeCycles;
                 if (measuredPeriod > 0.0)
                 {
@@ -384,6 +385,7 @@ int runApplication()
                     ImGui::Text("Measured period        %.3f s (%d cycles)", measuredPeriod, static_cast<int>(completeCycles));
                     ImGui::Text("Measured gravity       %.3f m/s^2", measuredGravity);
                     ImGui::TextColored({0.45f, 0.88f, 0.97f, 1.0f}, "Absolute error         %.3f m/s^2", std::abs(measuredGravity - kGravity));
+                    ImGui::Text("Relative error         %.2f%%", 100.0 * std::abs(measuredGravity - kGravity) / kGravity);
                 }
             }
         }
@@ -679,6 +681,7 @@ int runApplication()
             const Vec3 direction = normalize(pose.bobPosition - pose.pivot);
             const float supportWidth = 2.0f * (pendulum.length * std::sin(15.0f * kDegrees) + bobRadius + 0.16f);
             addStand(items, cube, 0.0f, std::max(1.5f, supportWidth), frameTop);
+
             addBar(items, cube, pose.pivot, pose.bobPosition - direction * bobRadius, 0.012f, stringColor);
             items.push_back({&hinge, translate(pose.pivot) * scale({hingeRadius, hingeRadius, hingeRadius}), steel});
             items.push_back({&sphere, translate(pose.bobPosition) * scale({bobRadius, bobRadius, bobRadius}), steel});
@@ -853,6 +856,20 @@ int runApplication()
         glad_glActiveTexture(GL_TEXTURE0);
         glad_glBindTexture(GL_TEXTURE_2D, shadowTexture);
         drawLitItems(modelLocation, colorLocation, items);
+        if (mode == 0)
+        {
+            const float frameTop = pendulum.length + 1.8f;
+            const Vec3 pivot{0.0f, frameTop - 0.055f, 0.0f};
+            const Vec3 lowestPoint = pivot + Vec3{0.0f, -pendulum.length, 0.0f};
+            const Mat4 pendulumViewProjection = projection * view;
+            const ImVec2 pivotScreen = projectBall(pivot, pendulumViewProjection, io.DisplaySize);
+            const ImVec2 lowestScreen = projectBall(lowestPoint, pendulumViewProjection, io.DisplaySize);
+            ImDrawList* drawList = ImGui::GetForegroundDrawList();
+            const ImU32 markerColor = IM_COL32(255, 215, 92, 220);
+            drawList->AddLine(pivotScreen, lowestScreen, markerColor, 2.0f);
+            drawList->AddLine({lowestScreen.x - 8.0f, lowestScreen.y},
+                {lowestScreen.x + 8.0f, lowestScreen.y}, markerColor, 2.0f);
+        }
 
         ImGui::Render();
         glad_glDisable(GL_DEPTH_TEST);
