@@ -369,7 +369,7 @@ int runApplication()
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        if (mode == 1 && !cradleStarted && !io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        if (mode == 1 && !cradleStarted && !camera.freeLook && !io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
         {
             const Mat4 projection = perspective(45.0f * kDegrees, io.DisplaySize.x / std::max(1.0f, io.DisplaySize.y), 0.05f, 40.0f);
             const Mat4 viewProjection = projection * camera.view();
@@ -417,7 +417,8 @@ int runApplication()
             }
             else draggingCradle = false;
         }
-        camera.update(window, io, !draggingCradle);
+        const float cameraDeltaTime = std::min(0.05f, static_cast<float>(glfwGetTime() - lastFrame));
+        camera.update(window, io, cameraDeltaTime, !draggingCradle);
 
         ImGui::SetNextWindowSize({510.0f, 660.0f}, ImGuiCond_FirstUseEver);
         ImGui::Begin("Pendulum Laboratory");
