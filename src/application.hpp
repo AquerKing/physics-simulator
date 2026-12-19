@@ -1,2 +1,5 @@
 #pragma once
-namespace physics_simulator { int runApplication(); }
+
+namespace physics_simulator {
+int runApplication();
+}

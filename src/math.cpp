@@ -1,51 +1,38 @@
 #include "math.hpp"
+
 namespace physics_simulator {
-Mat4 Mat4::identity()
-{
+Mat4 Mat4::identity() {
     Mat4 result{};
     result.value[0] = result.value[5] = result.value[10] = result.value[15] = 1.0f;
     return result;
 }
-float dot(const Vec3& a, const Vec3& b)
-{
+
+float dot(const Vec3& a, const Vec3& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-Vec3 cross(const Vec3& a, const Vec3& b)
-{
-    return {
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x};
+Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 
-Vec3 normalize(const Vec3& value)
-{
+Vec3 normalize(const Vec3& value) {
     const float length = std::sqrt(dot(value, value));
     return length > 0.00001f ? value * (1.0f / length) : Vec3{};
 }
 
-
-
-Mat4 operator*(const Mat4& a, const Mat4& b)
-{
+Mat4 operator*(const Mat4& a, const Mat4& b) {
     Mat4 result{};
-    for (int column = 0; column < 4; ++column)
-    {
-        for (int row = 0; row < 4; ++row)
-        {
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
             result.value[column * 4 + row] =
-                a.value[0 * 4 + row] * b.value[column * 4 + 0] +
-                a.value[1 * 4 + row] * b.value[column * 4 + 1] +
-                a.value[2 * 4 + row] * b.value[column * 4 + 2] +
-                a.value[3 * 4 + row] * b.value[column * 4 + 3];
+                a.value[0 * 4 + row] * b.value[column * 4 + 0] + a.value[1 * 4 + row] * b.value[column * 4 + 1] +
+                a.value[2 * 4 + row] * b.value[column * 4 + 2] + a.value[3 * 4 + row] * b.value[column * 4 + 3];
         }
     }
     return result;
 }
 
-Mat4 translate(const Vec3& position)
-{
+Mat4 translate(const Vec3& position) {
     Mat4 result = Mat4::identity();
     result.value[12] = position.x;
     result.value[13] = position.y;
@@ -53,8 +40,7 @@ Mat4 translate(const Vec3& position)
     return result;
 }
 
-Mat4 scale(const Vec3& amount)
-{
+Mat4 scale(const Vec3& amount) {
     Mat4 result = Mat4::identity();
     result.value[0] = amount.x;
     result.value[5] = amount.y;
@@ -62,8 +48,7 @@ Mat4 scale(const Vec3& amount)
     return result;
 }
 
-Mat4 rotateZ(float angle)
-{
+Mat4 rotateZ(float angle) {
     Mat4 result = Mat4::identity();
     const float cosine = std::cos(angle);
     const float sine = std::sin(angle);
@@ -74,8 +59,7 @@ Mat4 rotateZ(float angle)
     return result;
 }
 
-Mat4 perspective(float fovY, float aspect, float nearPlane, float farPlane)
-{
+Mat4 perspective(float fovY, float aspect, float nearPlane, float farPlane) {
     Mat4 result{};
     const float tangent = std::tan(fovY * 0.5f);
     result.value[0] = 1.0f / (aspect * tangent);
@@ -86,8 +70,7 @@ Mat4 perspective(float fovY, float aspect, float nearPlane, float farPlane)
     return result;
 }
 
-Mat4 orthographic(float left, float right, float bottom, float top, float nearPlane, float farPlane)
-{
+Mat4 orthographic(float left, float right, float bottom, float top, float nearPlane, float farPlane) {
     Mat4 result = Mat4::identity();
     result.value[0] = 2.0f / (right - left);
     result.value[5] = 2.0f / (top - bottom);
@@ -98,8 +81,7 @@ Mat4 orthographic(float left, float right, float bottom, float top, float nearPl
     return result;
 }
 
-Mat4 lookAt(const Vec3& eye, const Vec3& target, const Vec3& up)
-{
+Mat4 lookAt(const Vec3& eye, const Vec3& target, const Vec3& up) {
     const Vec3 forward = normalize(target - eye);
     const Vec3 right = normalize(cross(forward, up));
     const Vec3 correctedUp = cross(right, forward);
@@ -120,4 +102,4 @@ Mat4 lookAt(const Vec3& eye, const Vec3& target, const Vec3& up)
     return result;
 }
 
-}
+} // namespace physics_simulator
