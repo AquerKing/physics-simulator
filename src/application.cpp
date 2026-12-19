@@ -274,8 +274,9 @@ int runApplication()
     std::vector<double> conePeriods;
     bool coneTiming = false;
     double coneLastCrossing = 0.0;
-    float coneMeasuredDiameter = 0.0f;
-    bool coneRadiusRecorded = false;
+    float coneInitialRadius = 0.0f;
+    bool coneMeasurementComplete = false;
+    double coneCompletedMeanPeriod = 0.0;
     auto resetConeBody = [&]() {
         const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
         const float radius = coneLength * std::sqrt(1.0f - cosine * cosine);
@@ -294,8 +295,9 @@ int runApplication()
         conePeriods.clear();
         coneTiming = false;
         coneLastCrossing = 0.0;
-        coneMeasuredDiameter = 0.0f;
-        coneRadiusRecorded = false;
+        coneInitialRadius = std::sqrt(coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z);
+        coneMeasurementComplete = false;
+        coneCompletedMeanPeriod = 0.0;
     };
     bool draggingCradle = false;
     bool cradleStarted = false;
@@ -434,8 +436,6 @@ int runApplication()
             coneTrail.clear();
             coneReferenceSet = false;
             coneTiming = false;
-            coneRadiusRecorded = false;
-            coneMeasuredDiameter = 0.0f;
             resetConeMeasurement();
             pendulum.angle = singleAngle * kDegrees;
             pendulumBobOffset = {pendulum.length * std::sin(pendulum.angle), -pendulum.length * std::cos(pendulum.angle), 0.0f};
@@ -670,6 +670,14 @@ int runApplication()
                 running = !running;
                 if (running)
                 {
+                    if (simulationTime <= 0.0f)
+                    {
+                        resetConeBody();
+                        coneInitialRadius = std::sqrt(coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z);
+                        conePeriods.clear();
+                        coneMeasurementComplete = false;
+                        coneCompletedMeanPeriod = 0.0;
+                    }
                     coneLastSample = glfwGetTime();
                     if (coneTrail.empty())
                         appendConeTrailSample(simulationTime, {coneBobOffset.x, 0.27f, coneBobOffset.z});
@@ -689,23 +697,18 @@ int runApplication()
                 conePeriods.clear();
                 coneTiming = false;
                 coneLastCrossing = 0.0;
+                coneMeasurementComplete = false;
             }
             ImGui::EndDisabled();
 
             const float displayedRadius = std::sqrt(coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z);
-            ImGui::Text("Sand tray rings: 0.22 m per division | displayed radius: %.3f m", displayedRadius);
-            ImGui::TextDisabled("Enter a diameter from the rings, or use the displayed radius.");
-            ImGui::SliderFloat("Measured diameter (m)", &coneMeasuredDiameter, 0.0f, 2.0f * coneLength, "%.3f");
-            if (ImGui::IsItemEdited()) coneRadiusRecorded = false;
-            if (ImGui::Button("Use displayed radius")) { coneMeasuredDiameter = 2.0f * displayedRadius; coneRadiusRecorded = false; }
-            ImGui::SameLine();
-            if (ImGui::Button("Save radius reading"))
-                coneRadiusRecorded = coneMeasuredDiameter > 0.0f && coneMeasuredDiameter < 2.0f * coneLength;
-            if (coneRadiusRecorded) ImGui::Text("Recorded radius: %.3f m", coneMeasuredDiameter * 0.5f);
-            else ImGui::Text("Enter a diameter between 0 and %.2f m, then save the reading.", 2.0f * coneLength);
+            ImGui::Text("Initial orbit radius: %.3f m", coneInitialRadius);
+            if (coneAirResistance)
+                ImGui::Text("Current orbit radius: %.3f m", displayedRadius);
+            ImGui::TextDisabled("Air resistance changes angular speed and orbit radius during motion.");
             ImGui::Separator();
             ImGui::TextDisabled("Use the line as an angular reference. Record crossings in the same direction.");
-            const bool canTime = running && coneReferenceSet && displayedRadius > 0.001f;
+            const bool canTime = running && coneReferenceSet && displayedRadius > 0.001f && !coneMeasurementComplete;
             ImGui::BeginDisabled(!canTime);
             if (ImGui::Button(coneTiming ? "Record one cycle" : "Start timing"))
             {
@@ -716,29 +719,39 @@ int runApplication()
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::Button("Clear timing")) { conePeriods.clear(); coneTiming = false; coneLastCrossing = 0.0; }
+            if (ImGui::Button("Clear timing"))
+            {
+                conePeriods.clear(); coneTiming = false; coneLastCrossing = 0.0;
+                coneMeasurementComplete = false; coneCompletedMeanPeriod = 0.0;
+            }
             ImGui::Text("Completed cycles: %d | running time: %.2f s", static_cast<int>(conePeriods.size()), simulationTime);
             if (coneTiming) ImGui::Text("Time since last crossing: %.2f s", simulationTime - coneLastCrossing);
-            if (!conePeriods.empty())
+            const bool canComplete = !conePeriods.empty() && !coneMeasurementComplete;
+            ImGui::BeginDisabled(!canComplete);
+            if (ImGui::Button("Complete"))
             {
-                const double measuredPeriod = std::accumulate(conePeriods.begin(), conePeriods.end(), 0.0) / conePeriods.size();
+                coneCompletedMeanPeriod = std::accumulate(conePeriods.begin(), conePeriods.end(), 0.0) / conePeriods.size();
+                coneMeasurementComplete = true;
+                coneTiming = false;
+            }
+            ImGui::EndDisabled();
+            if (coneMeasurementComplete)
+            {
                 ImGui::SeparatorText("Results");
-                if (coneRadiusRecorded) ImGui::Text("Measured radius          %.3f m", coneMeasuredDiameter * 0.5f);
-                else ImGui::TextDisabled("Save a radius reading to calculate angular speed.");
-                ImGui::Text("Average period           %.3f s (%d cycles)", measuredPeriod, static_cast<int>(conePeriods.size()));
-                if (coneRadiusRecorded && measuredPeriod > 0.0)
+                ImGui::Text("Initial orbit radius     %.3f m", coneInitialRadius);
+                ImGui::Text("Average period           %.3f s (%d cycles)", coneCompletedMeanPeriod, static_cast<int>(conePeriods.size()));
+                if (coneCompletedMeanPeriod > 0.0)
                 {
-                    const double radiusRatio = coneMeasuredDiameter / (2.0 * coneLength);
-                    const double theoryOmega = std::sqrt(kGravity / (coneLength * std::sqrt(1.0 - radiusRatio * radiusRatio)));
-                    const double measuredOmega = 2.0 * kPi / measuredPeriod;
+                    const double theoryOmega = coneSpeed;
+                    const double measuredOmega = 2.0 * kPi / coneCompletedMeanPeriod;
                     ImGui::Text("Measured angular speed   %.3f rad/s", measuredOmega);
-                    ImGui::Text("Theoretical speed (L,r)  %.3f rad/s", theoryOmega);
+                    ImGui::Text("Initial theoretical speed %.3f rad/s", theoryOmega);
                     ImGui::TextColored({0.45f, 0.88f, 0.97f, 1.0f}, "Absolute error           %.3f rad/s", std::abs(measuredOmega - theoryOmega));
                     ImGui::TextColored({0.45f, 0.88f, 0.97f, 1.0f}, "Relative error           %.2f%%",
                         100.0 * std::abs(measuredOmega - theoryOmega) / theoryOmega);
                 }
             }
-            else ImGui::Text("Record at least one full cycle for results.");
+            else if (conePeriods.empty()) ImGui::Text("Record one or more complete cycles, pause, then complete the measurement.");
         }
         if (resetExperiment)
         {
