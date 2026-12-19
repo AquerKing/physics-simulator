@@ -27,6 +27,28 @@ ImVec2 projectBall(const Vec3& point, const Mat4& viewProjection, const ImVec2& 
     if (w <= 0.0f) return {-10000.0f, -10000.0f};
     return {display.x * (x / w + 1.0f) * 0.5f, display.y * (1.0f - y / w) * 0.5f};
 }
+void stepPendulumWithAirResistance(Vec3& offset, Vec3& velocity, float length, float mass, float bobRadius, float dt)
+{
+    if (length <= 0.0f || dt <= 0.0f)
+        return;
+
+    Vec3 radial = normalize(offset);
+    velocity = velocity - radial * dot(velocity, radial);
+    const float speed = std::sqrt(dot(velocity, velocity));
+    const float dragScale = 0.5f * 1.225f * 0.47f * kPi * bobRadius * bobRadius /
+                            std::max(0.001f, mass);
+    Vec3 acceleration{0.0f, -kGravity, 0.0f};
+    acceleration = acceleration - velocity * (dragScale * speed);
+    const Vec3 tangentVelocity = velocity - radial * dot(velocity, radial);
+    acceleration = acceleration - radial * (dot(acceleration, radial) +
+        dot(tangentVelocity, tangentVelocity) / length);
+
+    velocity = velocity + acceleration * dt;
+    offset = offset + velocity * dt;
+    radial = normalize(offset);
+    offset = radial * length;
+    velocity = velocity - radial * dot(velocity, radial);
+}
 }
 int runApplication()
 {
@@ -167,6 +189,13 @@ int runApplication()
     float coneLength = 1.0f;
     float coneSpeed = 3.5f;
     float coneMass = 0.2f;
+    bool pendulumAirResistance = false;
+    Vec3 pendulumBobOffset{pendulum.length * std::sin(singleAngle * kDegrees),
+                           -pendulum.length * std::cos(singleAngle * kDegrees), 0.0f};
+    Vec3 pendulumBobVelocity{};
+    bool coneAirResistance = false;
+    Vec3 coneBobOffset{};
+    Vec3 coneBobVelocity{};
     float simulationTime = 0.0f;
     float accumulator = 0.0f;
     double lastFrame = glfwGetTime();
@@ -183,13 +212,23 @@ int runApplication()
     double coneLastCrossing = 0.0;
     float coneMeasuredDiameter = 0.0f;
     bool coneRadiusRecorded = false;
+    float coneReferenceRadius = 0.0f;
+    auto resetConeBody = [&]() {
+        const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
+        const float radius = coneLength * std::sqrt(1.0f - cosine * cosine);
+        coneBobOffset = {radius, -coneLength * cosine, 0.0f};
+        coneBobVelocity = {0.0f, 0.0f, coneSpeed * radius};
+    };
+    resetConeBody();
     auto resetConeMeasurement = [&]() {
         running = false;
         simulationTime = 0.0f;
         coneTrail.clear();
         coneReferenceSet = false;
         coneReferenceAngle = 0.0f;
+        coneReferenceRadius = 0.0f;
         coneLastSample = 0.0;
+        resetConeBody();
         conePeriods.clear();
         coneTiming = false;
         coneLastCrossing = 0.0;
@@ -335,6 +374,10 @@ int runApplication()
             coneTiming = false;
             coneRadiusRecorded = false;
             coneMeasuredDiameter = 0.0f;
+            resetConeMeasurement();
+            pendulum.angle = singleAngle * kDegrees;
+            pendulumBobOffset = {pendulum.length * std::sin(pendulum.angle), -pendulum.length * std::cos(pendulum.angle), 0.0f};
+            pendulumBobVelocity = {};
         }
         ImGui::Separator();
         bool resetExperiment = false;
@@ -342,7 +385,8 @@ int runApplication()
         {
             resetExperiment |= ImGui::SliderFloat("Length (m)", &pendulum.length, 0.5f, 2.0f, "%.2f");
             resetExperiment |= ImGui::SliderFloat("Release angle (deg)", &singleAngle, 2.0f, 15.0f, "%.1f");
-            ImGui::SliderFloat("Bob mass (kg)", &pendulum.mass, 0.05f, 0.5f, "%.2f");
+            resetExperiment |= ImGui::Checkbox("Air resistance", &pendulumAirResistance);
+            resetExperiment |= ImGui::SliderFloat("Bob mass (kg)", &pendulum.mass, 0.05f, 0.5f, "%.2f");
             const double theoreticalPeriod = 2.0 * kPi * std::sqrt(pendulum.length / kGravity);
             if (ImGui::Button(running ? "Stop" : "Release"))
             {
@@ -351,6 +395,8 @@ int runApplication()
                 {
                     simulationTime = 0.0f;
                     pendulum.angle = singleAngle * kDegrees;
+                    pendulumBobOffset = {pendulum.length * std::sin(pendulum.angle), -pendulum.length * std::cos(pendulum.angle), 0.0f};
+                    pendulumBobVelocity = {};
                     manualCrossings.clear();
                 }
             }
@@ -363,6 +409,8 @@ int runApplication()
                 running = false;
                 simulationTime = 0.0f;
                 pendulum.angle = singleAngle * kDegrees;
+                pendulumBobOffset = {pendulum.length * std::sin(pendulum.angle), -pendulum.length * std::cos(pendulum.angle), 0.0f};
+                pendulumBobVelocity = {};
                 manualCrossings.clear();
             }
             const auto& crossings = manualCrossings;
@@ -546,7 +594,8 @@ int runApplication()
             const float minimumConeSpeed = std::sqrt(kGravity / coneLength) + 0.02f;
             coneSpeed = std::clamp(coneSpeed, minimumConeSpeed, maxSafeConeSpeed);
             resetExperiment |= ImGui::SliderFloat("Angular speed (rad/s)", &coneSpeed, minimumConeSpeed, maxSafeConeSpeed, "%.2f");
-            ImGui::SliderFloat("Bob mass (kg)", &coneMass, 0.05f, 0.5f, "%.2f");
+            resetExperiment |= ImGui::SliderFloat("Bob mass (kg)", &coneMass, 0.05f, 0.5f, "%.2f");
+            resetExperiment |= ImGui::Checkbox("Air resistance", &coneAirResistance);
             if (coneSpeed > maxSafeConeSpeed)
             {
                 coneSpeed = maxSafeConeSpeed; running = false;
@@ -563,7 +612,8 @@ int runApplication()
             ImGui::BeginDisabled(!canMarkReference);
             if (ImGui::Button(coneReferenceSet ? "Move reference to bob" : "Mark reference point"))
             {
-                coneReferenceAngle = coneSpeed * simulationTime;
+                coneReferenceAngle = std::atan2(coneBobOffset.z, coneBobOffset.x);
+                coneReferenceRadius = std::sqrt(coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z);
                 coneReferenceSet = true;
                 conePeriods.clear();
                 coneTiming = false;
@@ -571,8 +621,7 @@ int runApplication()
             }
             ImGui::EndDisabled();
 
-            const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
-            const float displayedRadius = coneLength * std::sqrt(1.0f - cosine * cosine);
+            const float displayedRadius = std::sqrt(coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z);
             ImGui::Text("Sand tray rings: 0.22 m per division | displayed radius: %.3f m", displayedRadius);
             ImGui::TextDisabled("Enter a diameter from the rings, or use the displayed radius.");
             ImGui::SliderFloat("Measured diameter (m)", &coneMeasuredDiameter, 0.0f, 2.0f * coneLength, "%.3f");
@@ -624,7 +673,12 @@ int runApplication()
         {
             running = false; simulationTime = 0.0f; accumulator = 0.0f;
             manualCrossings.clear();
-            if (mode == 0) pendulum.angle = singleAngle * kDegrees;
+            if (mode == 0)
+            {
+                pendulum.angle = singleAngle * kDegrees;
+                pendulumBobOffset = {pendulum.length * std::sin(pendulum.angle), -pendulum.length * std::cos(pendulum.angle), 0.0f};
+                pendulumBobVelocity = {};
+            }
             if (mode == 2) resetConeMeasurement();
             if (mode == 1) { cradleTrials.clear(); resetCradleSimulation(); }
         }
@@ -645,19 +699,55 @@ int runApplication()
                     accumulator -= 1.0f / 480.0f;
                 }
             }
+            else if (mode == 0 && pendulumAirResistance)
+            {
+                const float bobRadius = 0.09f + (pendulum.mass - 0.05f) * (0.10f / 0.45f);
+                float remaining = frameTime;
+                while (remaining > 0.0f)
+                {
+                    const float step = std::min(remaining, 1.0f / 480.0f);
+                    stepPendulumWithAirResistance(pendulumBobOffset, pendulumBobVelocity,
+                        pendulum.length, pendulum.mass, bobRadius, step);
+                    remaining -= step;
+                }
+                pendulum.angle = std::atan2(pendulumBobOffset.x, -pendulumBobOffset.y);
+            }
+            else if (mode == 2)
+            {
+                if (coneAirResistance)
+                {
+                    float remaining = frameTime;
+                    while (remaining > 0.0f)
+                    {
+                        const float step = std::min(remaining, 1.0f / 480.0f);
+                        stepPendulumWithAirResistance(coneBobOffset, coneBobVelocity,
+                            coneLength, coneMass, 0.14f, step);
+                        remaining -= step;
+                    }
+                }
+                else
+                {
+                    const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
+                    const float radius = coneLength * std::sqrt(1.0f - cosine * cosine);
+                    const float phase = coneSpeed * simulationTime;
+                    coneBobOffset = {radius * std::cos(phase), -coneLength * cosine, radius * std::sin(phase)};
+                    coneBobVelocity = {-radius * coneSpeed * std::sin(phase), 0.0f,
+                                       radius * coneSpeed * std::cos(phase)};
+                }
+            }
         }
         if (mode == 2 && running)
         {
-            // Keep only the most recent third of a revolution, measured in simulation time.
-            const float trailDuration = static_cast<float>(2.0 * kPi / (3.0 * coneSpeed));
+            const float radiusSquared = coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z;
+            float orbitSpeed = coneSpeed;
+            if (radiusSquared > 0.00001f)
+                orbitSpeed = std::abs((coneBobOffset.x * coneBobVelocity.z - coneBobOffset.z * coneBobVelocity.x) / radiusSquared);
+            const float trailDuration = 2.0f * kPi / (3.0f * std::max(0.1f, orbitSpeed));
             while (!coneTrail.empty() && simulationTime - coneTrail.front().first > trailDuration)
                 coneTrail.pop_front();
             if (now - coneLastSample >= 0.02)
             {
-                const float cosineForTrail = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
-                const float trailRadius = coneLength * std::sqrt(1.0f - cosineForTrail * cosineForTrail);
-                coneTrail.emplace_back(simulationTime, Vec3{trailRadius * std::cos(coneSpeed * simulationTime), 0.0f,
-                                                              trailRadius * std::sin(coneSpeed * simulationTime)});
+                coneTrail.emplace_back(simulationTime, Vec3{coneBobOffset.x, 0.0f, coneBobOffset.z});
                 coneLastSample = now;
             }
         }
@@ -673,7 +763,7 @@ int runApplication()
             const float bobRadius = 0.09f + (pendulum.mass - 0.05f) * (0.10f / 0.45f);
             const Vec3 pivot{0.0f, frameTop - frameBeamHalfThickness, 0.0f};
             camera.target.y = frameTop * 0.52f;
-            if (running)
+            if (running && !pendulumAirResistance)
             {
                 const float omega = std::sqrt(kGravity / pendulum.length);
                 pendulum.angle = singleAngle * kDegrees * std::cos(omega * static_cast<float>(simulationTime));
@@ -786,14 +876,13 @@ int runApplication()
         }
         else
         {
-            const float cosine = std::min(1.0f, kGravity / (coneSpeed * coneSpeed * coneLength));
-            const float radius = coneLength * std::sqrt(1.0f - cosine * cosine);
+            const float radius = std::sqrt(coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z);
             constexpr float frameTop = 2.8f;
             constexpr float frameBeamHalfThickness = 0.055f;
             constexpr float hingeRadius = 0.045f;
             constexpr float bobRadius = 0.14f;
             const Vec3 pivot{0.0f, frameTop - frameBeamHalfThickness, 0.0f};
-            const Vec3 bob{radius * std::cos(coneSpeed * simulationTime), pivot.y - coneLength * cosine, radius * std::sin(coneSpeed * simulationTime)};
+            const Vec3 bob = pivot + coneBobOffset;
             const Vec3 direction = normalize(bob - pivot);
             const float safeFrameWidth = 2.0f * (radius + bobRadius + 0.25f);
             addStand(items, cube, 0.0f, std::max(1.8f, safeFrameWidth), frameTop);
@@ -804,8 +893,8 @@ int runApplication()
                     coneTrail[i].second + Vec3{0.0f, 0.27f, 0.0f}, 0.008f, trailColor);
             if (coneReferenceSet)
             {
-                const Vec3 reference{radius * std::cos(coneReferenceAngle), 0.27f,
-                                     radius * std::sin(coneReferenceAngle)};
+                const Vec3 reference{coneReferenceRadius * std::cos(coneReferenceAngle), 0.27f,
+                                     coneReferenceRadius * std::sin(coneReferenceAngle)};
                 const Vec3 markerColor{0.12f, 0.78f, 0.95f};
                 items.push_back({&sphere, translate(reference) * scale({0.014f, 0.014f, 0.014f}), markerColor});
             }
