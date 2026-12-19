@@ -11,7 +11,6 @@
 #include <string>
 #include <vector>
 #include <array>
-#include <deque>
 #include <numeric>
 namespace physics_simulator {
 namespace {
@@ -166,6 +165,20 @@ int runApplication()
 
     const GLuint depthProgram = makeProgram(depthVertexSource, depthFragmentSource);
     const GLuint litProgram = makeProgram(litVertexSource, litFragmentSource);
+    const char* trailVertexSource = R"GLSL(
+        #version 330 core
+        layout(location = 0) in vec3 aPosition;
+        uniform mat4 uProjection;
+        uniform mat4 uView;
+        void main() { gl_Position = uProjection * uView * vec4(aPosition, 1.0); }
+    )GLSL";
+    const char* trailFragmentSource = R"GLSL(
+        #version 330 core
+        uniform vec3 uColor;
+        out vec4 fragColor;
+        void main() { fragColor = vec4(uColor, 1.0); }
+    )GLSL";
+    const GLuint trailProgram = makeProgram(trailVertexSource, trailFragmentSource);
     const GLint depthModelLocation = glad_glGetUniformLocation(depthProgram, "uModel");
     const GLint depthLightSpaceLocation = glad_glGetUniformLocation(depthProgram, "uLightSpace");
     const GLint projectionLocation = glad_glGetUniformLocation(litProgram, "uProjection");
@@ -177,6 +190,22 @@ int runApplication()
     const GLint lightColorLocation = glad_glGetUniformLocation(litProgram, "uLightColor");
     const GLint shadowMapLocation = glad_glGetUniformLocation(litProgram, "uShadowMap");
     const GLint enableShadowsLocation = glad_glGetUniformLocation(litProgram, "uEnableShadows");
+    const GLint trailProjectionLocation = glad_glGetUniformLocation(trailProgram, "uProjection");
+    const GLint trailViewLocation = glad_glGetUniformLocation(trailProgram, "uView");
+    const GLint trailColorLocation = glad_glGetUniformLocation(trailProgram, "uColor");
+
+    GLuint coneTrailVao = 0;
+    GLuint coneTrailVbo = 0;
+    std::size_t coneTrailCapacity = 1024;
+    glad_glGenVertexArrays(1, &coneTrailVao);
+    glad_glGenBuffers(1, &coneTrailVbo);
+    glad_glBindVertexArray(coneTrailVao);
+    glad_glBindBuffer(GL_ARRAY_BUFFER, coneTrailVbo);
+    glad_glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(coneTrailCapacity * sizeof(Vec3)), nullptr, GL_DYNAMIC_DRAW);
+    glad_glEnableVertexAttribArray(0);
+    glad_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vec3), nullptr);
+    glad_glBindVertexArray(0);
 
     Mesh cube = makeCube();
     Mesh sphere = makeSphere(24, 32);
@@ -203,7 +232,42 @@ int runApplication()
     int mode = 0;
     std::vector<double> manualCrossings;
     std::vector<CradleTrial> cradleTrials;
-    std::deque<std::pair<float, Vec3>> coneTrail;
+    std::vector<std::pair<float, Vec3>> coneTrail;
+    coneTrail.reserve(coneTrailCapacity);
+    int coneTrailMode = 0;
+    auto uploadConeTrailPoint = [&](std::size_t index) {
+        glad_glBindBuffer(GL_ARRAY_BUFFER, coneTrailVbo);
+        glad_glBufferSubData(GL_ARRAY_BUFFER,
+            static_cast<GLintptr>(index * sizeof(Vec3)), sizeof(Vec3),
+            &coneTrail[index].second);
+    };
+    auto appendConeTrailSample = [&](float sampleTime, const Vec3& position) {
+        coneTrail.emplace_back(sampleTime, position);
+        if (coneTrail.size() > coneTrailCapacity)
+        {
+            coneTrailCapacity = std::max(coneTrailCapacity * 2, coneTrail.size());
+            std::vector<Vec3> trailPositions;
+            trailPositions.reserve(coneTrail.size());
+            for (const auto& sample : coneTrail)
+                trailPositions.push_back(sample.second);
+            glad_glBindBuffer(GL_ARRAY_BUFFER, coneTrailVbo);
+            glad_glBufferData(GL_ARRAY_BUFFER,
+                static_cast<GLsizeiptr>(coneTrailCapacity * sizeof(Vec3)), nullptr, GL_DYNAMIC_DRAW);
+            glad_glBufferSubData(GL_ARRAY_BUFFER, 0,
+                static_cast<GLsizeiptr>(trailPositions.size() * sizeof(Vec3)), trailPositions.data());
+        }
+        else
+            uploadConeTrailPoint(coneTrail.size() - 1);
+    };
+    auto syncConeTrailEndpoint = [&](float sampleTime, const Vec3& position) {
+        if (!coneTrail.empty() && sampleTime <= coneTrail.back().first + 1e-5f)
+        {
+            coneTrail.back() = {sampleTime, position};
+            uploadConeTrailPoint(coneTrail.size() - 1);
+            return;
+        }
+        appendConeTrailSample(sampleTime, position);
+    };
     bool coneReferenceSet = false;
     float coneReferenceAngle = 0.0f;
     double coneLastSample = 0.0;
@@ -212,7 +276,6 @@ int runApplication()
     double coneLastCrossing = 0.0;
     float coneMeasuredDiameter = 0.0f;
     bool coneRadiusRecorded = false;
-    float coneReferenceRadius = 0.0f;
     auto resetConeBody = [&]() {
         const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
         const float radius = coneLength * std::sqrt(1.0f - cosine * cosine);
@@ -226,7 +289,6 @@ int runApplication()
         coneTrail.clear();
         coneReferenceSet = false;
         coneReferenceAngle = 0.0f;
-        coneReferenceRadius = 0.0f;
         coneLastSample = 0.0;
         resetConeBody();
         conePeriods.clear();
@@ -596,6 +658,8 @@ int runApplication()
             resetExperiment |= ImGui::SliderFloat("Angular speed (rad/s)", &coneSpeed, minimumConeSpeed, maxSafeConeSpeed, "%.2f");
             resetExperiment |= ImGui::SliderFloat("Bob mass (kg)", &coneMass, 0.05f, 0.5f, "%.2f");
             resetExperiment |= ImGui::Checkbox("Air resistance", &coneAirResistance);
+            const char* trailModes[] = {"Recent trail", "Full history"};
+            ImGui::Combo("Trail display", &coneTrailMode, trailModes, 2);
             if (coneSpeed > maxSafeConeSpeed)
             {
                 coneSpeed = maxSafeConeSpeed; running = false;
@@ -604,16 +668,23 @@ int runApplication()
             if (ImGui::Button(running ? "Pause" : simulationTime > 0.0f ? "Resume" : "Start"))
             {
                 running = !running;
-                if (running) coneLastSample = glfwGetTime();
+                if (running)
+                {
+                    coneLastSample = glfwGetTime();
+                    if (coneTrail.empty())
+                        appendConeTrailSample(simulationTime, {coneBobOffset.x, 0.27f, coneBobOffset.z});
+                }
+                else
+                    syncConeTrailEndpoint(simulationTime, {coneBobOffset.x, 0.27f, coneBobOffset.z});
             }
             ImGui::SameLine();
             if (ImGui::Button("Reset experiment")) resetConeMeasurement();
             const bool canMarkReference = !running && simulationTime > 0.0f;
             ImGui::BeginDisabled(!canMarkReference);
-            if (ImGui::Button(coneReferenceSet ? "Move reference to bob" : "Mark reference point"))
+            if (ImGui::Button(coneReferenceSet ? "Move reference line to bob" : "Mark reference line"))
             {
+                syncConeTrailEndpoint(simulationTime, {coneBobOffset.x, 0.27f, coneBobOffset.z});
                 coneReferenceAngle = std::atan2(coneBobOffset.z, coneBobOffset.x);
-                coneReferenceRadius = std::sqrt(coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z);
                 coneReferenceSet = true;
                 conePeriods.clear();
                 coneTiming = false;
@@ -633,8 +704,8 @@ int runApplication()
             if (coneRadiusRecorded) ImGui::Text("Recorded radius: %.3f m", coneMeasuredDiameter * 0.5f);
             else ImGui::Text("Enter a diameter between 0 and %.2f m, then save the reading.", 2.0f * coneLength);
             ImGui::Separator();
-            ImGui::TextDisabled("At the reference point: start timing, then record each pass.");
-            const bool canTime = running && displayedRadius > 0.001f;
+            ImGui::TextDisabled("Use the line as an angular reference. Record crossings in the same direction.");
+            const bool canTime = running && coneReferenceSet && displayedRadius > 0.001f;
             ImGui::BeginDisabled(!canTime);
             if (ImGui::Button(coneTiming ? "Record one cycle" : "Start timing"))
             {
@@ -738,16 +809,9 @@ int runApplication()
         }
         if (mode == 2 && running)
         {
-            const float radiusSquared = coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z;
-            float orbitSpeed = coneSpeed;
-            if (radiusSquared > 0.00001f)
-                orbitSpeed = std::abs((coneBobOffset.x * coneBobVelocity.z - coneBobOffset.z * coneBobVelocity.x) / radiusSquared);
-            const float trailDuration = 2.0f * kPi / (3.0f * std::max(0.1f, orbitSpeed));
-            while (!coneTrail.empty() && simulationTime - coneTrail.front().first > trailDuration)
-                coneTrail.pop_front();
             if (now - coneLastSample >= 0.02)
             {
-                coneTrail.emplace_back(simulationTime, Vec3{coneBobOffset.x, 0.0f, coneBobOffset.z});
+                appendConeTrailSample(simulationTime, {coneBobOffset.x, 0.27f, coneBobOffset.z});
                 coneLastSample = now;
             }
         }
@@ -876,7 +940,8 @@ int runApplication()
         }
         else
         {
-            const float radius = std::sqrt(coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z);
+            const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
+            const float trayRadius = coneLength * std::sqrt(1.0f - cosine * cosine);
             constexpr float frameTop = 2.8f;
             constexpr float frameBeamHalfThickness = 0.055f;
             constexpr float hingeRadius = 0.045f;
@@ -884,21 +949,10 @@ int runApplication()
             const Vec3 pivot{0.0f, frameTop - frameBeamHalfThickness, 0.0f};
             const Vec3 bob = pivot + coneBobOffset;
             const Vec3 direction = normalize(bob - pivot);
-            const float safeFrameWidth = 2.0f * (radius + bobRadius + 0.25f);
+            const float safeFrameWidth = 2.0f * (trayRadius + bobRadius + 0.25f);
             addStand(items, cube, 0.0f, std::max(1.8f, safeFrameWidth), frameTop);
-            items.push_back({&cube, translate({0.0f, 0.22f, 0.0f}) * scale({std::max(1.25f, 2.0f * (radius + 0.18f)), 0.035f, std::max(1.25f, 2.0f * (radius + 0.18f))}), {0.69f, 0.55f, 0.32f}});
-            const Vec3 trailColor{0.92f, 0.32f, 0.12f};
-            for (std::size_t i = 1; i < coneTrail.size(); ++i)
-                addBar(items, cube, coneTrail[i - 1].second + Vec3{0.0f, 0.27f, 0.0f},
-                    coneTrail[i].second + Vec3{0.0f, 0.27f, 0.0f}, 0.008f, trailColor);
-            if (coneReferenceSet)
-            {
-                const Vec3 reference{coneReferenceRadius * std::cos(coneReferenceAngle), 0.27f,
-                                     coneReferenceRadius * std::sin(coneReferenceAngle)};
-                const Vec3 markerColor{0.12f, 0.78f, 0.95f};
-                items.push_back({&sphere, translate(reference) * scale({0.014f, 0.014f, 0.014f}), markerColor});
-            }
-            for (int ring = 1; ring <= static_cast<int>((radius + 0.15f) / 0.22f); ++ring)
+            items.push_back({&cube, translate({0.0f, 0.22f, 0.0f}) * scale({std::max(1.25f, 2.0f * (trayRadius + 0.18f)), 0.035f, std::max(1.25f, 2.0f * (trayRadius + 0.18f))}), {0.69f, 0.55f, 0.32f}});
+            for (int ring = 1; ring <= static_cast<int>((trayRadius + 0.15f) / 0.22f); ++ring)
             {
                 const float r = ring * 0.22f;
                 for (int segment = 0; segment < 48; ++segment)
@@ -946,6 +1000,36 @@ int runApplication()
         glad_glActiveTexture(GL_TEXTURE0);
         glad_glBindTexture(GL_TEXTURE_2D, shadowTexture);
         drawLitItems(modelLocation, colorLocation, items);
+        if (mode == 2 && coneTrail.size() >= 2)
+        {
+            std::size_t firstTrailPoint = 0;
+            if (coneTrailMode == 0)
+            {
+                const float radiusSquared = coneBobOffset.x * coneBobOffset.x + coneBobOffset.z * coneBobOffset.z;
+                float orbitSpeed = coneSpeed;
+                if (radiusSquared > 0.00001f)
+                    orbitSpeed = std::abs((coneBobOffset.x * coneBobVelocity.z - coneBobOffset.z * coneBobVelocity.x) / radiusSquared);
+                const float trailDuration = 2.0f * kPi / (3.0f * std::max(0.1f, orbitSpeed));
+                const float cutoff = simulationTime - trailDuration;
+                const auto firstVisible = std::lower_bound(coneTrail.begin(), coneTrail.end(), cutoff,
+                    [](const auto& sample, float time) { return sample.first < time; });
+                firstTrailPoint = static_cast<std::size_t>(std::distance(coneTrail.begin(), firstVisible));
+                if (firstTrailPoint > 0) --firstTrailPoint;
+            }
+            const std::size_t visiblePointCount = coneTrail.size() - firstTrailPoint;
+            if (visiblePointCount >= 2)
+            {
+                glad_glUseProgram(trailProgram);
+                glad_glUniformMatrix4fv(trailProjectionLocation, 1, GL_FALSE, projection.value);
+                glad_glUniformMatrix4fv(trailViewLocation, 1, GL_FALSE, view.value);
+                glad_glUniform3f(trailColorLocation, 0.92f, 0.32f, 0.12f);
+                glad_glBindVertexArray(coneTrailVao);
+                glad_glLineWidth(2.0f);
+                glad_glDrawArrays(GL_LINE_STRIP, static_cast<GLint>(firstTrailPoint),
+                    static_cast<GLsizei>(visiblePointCount));
+                glad_glBindVertexArray(0);
+            }
+        }
         if (mode == 0)
         {
             const float frameTop = pendulum.length + 1.8f;
@@ -960,6 +1044,19 @@ int runApplication()
             drawList->AddLine({lowestScreen.x - 8.0f, lowestScreen.y},
                 {lowestScreen.x + 8.0f, lowestScreen.y}, markerColor, 2.0f);
         }
+        else if (mode == 2 && coneReferenceSet)
+        {
+            const float cosine = std::clamp(kGravity / (coneSpeed * coneSpeed * coneLength), 0.0f, 1.0f);
+            const float trayRadius = coneLength * std::sqrt(1.0f - cosine * cosine);
+            const Vec3 radial{std::cos(coneReferenceAngle), 0.0f, std::sin(coneReferenceAngle)};
+            const Mat4 coneViewProjection = projection * view;
+            const ImVec2 lineStart = projectBall({0.0f, 0.275f, 0.0f},
+                coneViewProjection, io.DisplaySize);
+            const ImVec2 lineEnd = projectBall({radial.x * trayRadius, 0.275f, radial.z * trayRadius},
+                coneViewProjection, io.DisplaySize);
+            ImGui::GetForegroundDrawList()->AddLine(lineStart, lineEnd,
+                IM_COL32(75, 225, 255, 230), 2.0f);
+        }
 
         ImGui::Render();
         glad_glDisable(GL_DEPTH_TEST);
@@ -972,6 +1069,9 @@ int runApplication()
     glad_glDeleteTextures(1, &shadowTexture);
     glad_glDeleteProgram(depthProgram);
     glad_glDeleteProgram(litProgram);
+    glad_glDeleteProgram(trailProgram);
+    glad_glDeleteBuffers(1, &coneTrailVbo);
+    glad_glDeleteVertexArrays(1, &coneTrailVao);
     cube.destroy();
     sphere.destroy();
     hinge.destroy();
