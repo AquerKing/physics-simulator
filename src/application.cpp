@@ -624,6 +624,7 @@ int runApplication()
         {
             running = false; simulationTime = 0.0f; accumulator = 0.0f;
             manualCrossings.clear();
+            if (mode == 0) pendulum.angle = singleAngle * kDegrees;
             if (mode == 2) resetConeMeasurement();
             if (mode == 1) { cradleTrials.clear(); resetCradleSimulation(); }
         }
